@@ -21,6 +21,11 @@ pub fn emit_doc(out: &mut String, doc: &Option<String>, indent: &str) {
     common_emit_doc(out, doc, indent, DocCommentStyle::Javadoc);
 }
 
+/// Returns the visibility macro name for `prefix` (e.g. `"WEAVEFFI_PUBLIC"`).
+fn pub_macro(prefix: &str) -> String {
+    format!("{}_PUBLIC", prefix.to_uppercase())
+}
+
 /// Join lowered ABI slots into a `"<c-type> <name>, ..."` declaration string.
 pub fn params_str(params: &[AbiParam], prefix: &str) -> String {
     params
@@ -34,7 +39,8 @@ pub fn params_str(params: &[AbiParam], prefix: &str) -> String {
 pub fn fn_decl(out: &mut String, f: &AbiFn, prefix: &str) {
     let _ = writeln!(
         out,
-        "{} {}({});",
+        "{} {} {}({});",
+        pub_macro(prefix),
         f.ret.render_c(prefix),
         f.symbol,
         params_str(&f.params, prefix)
@@ -44,18 +50,19 @@ pub fn fn_decl(out: &mut String, f: &AbiFn, prefix: &str) {
 /// Render the runtime typedefs and helper prototypes (`handle_t`, `error`,
 /// `free_*`, `cancel_token`) that every WeaveFFI C surface depends on.
 pub fn render_runtime_decls(out: &mut String, prefix: &str) {
+    let m = pub_macro(prefix);
     let _ = write!(
         out,
         "typedef uint64_t {prefix}_handle_t;\n\n\
          typedef struct {prefix}_error {{ int32_t code; const char* message; }} {prefix}_error;\n\n\
-         void {prefix}_error_clear({prefix}_error* err);\n\
-         void {prefix}_free_string(const char* ptr);\n\
-         void {prefix}_free_bytes(uint8_t* ptr, size_t len);\n\n\
+         {m} void {prefix}_error_clear({prefix}_error* err);\n\
+         {m} void {prefix}_free_string(const char* ptr);\n\
+         {m} void {prefix}_free_bytes(uint8_t* ptr, size_t len);\n\n\
          typedef struct {prefix}_cancel_token {prefix}_cancel_token;\n\
-         {prefix}_cancel_token* {prefix}_cancel_token_create(void);\n\
-         void {prefix}_cancel_token_cancel({prefix}_cancel_token* token);\n\
-         bool {prefix}_cancel_token_is_cancelled(const {prefix}_cancel_token* token);\n\
-         void {prefix}_cancel_token_destroy({prefix}_cancel_token* token);\n\n",
+         {m} {prefix}_cancel_token* {prefix}_cancel_token_create(void);\n\
+         {m} void {prefix}_cancel_token_cancel({prefix}_cancel_token* token);\n\
+         {m} bool {prefix}_cancel_token_is_cancelled(const {prefix}_cancel_token* token);\n\
+         {m} void {prefix}_cancel_token_destroy({prefix}_cancel_token* token);\n\n",
     );
 }
 
@@ -109,8 +116,9 @@ fn render_rich_enum_fn_decls(out: &mut String, e: &EnumBinding, prefix: &str) {
         return;
     };
     let tag = &e.c_tag;
+    let m = pub_macro(prefix);
     emit_doc(out, &e.doc, "");
-    let _ = writeln!(out, "int32_t {}(const {tag}* self);", rich.tag_symbol);
+    let _ = writeln!(out, "{m} int32_t {}(const {tag}* self);", rich.tag_symbol);
     for v in &rich.variants {
         emit_doc(out, &v.doc, "");
         fn_decl(out, &v.create, prefix);
@@ -125,14 +133,14 @@ fn render_rich_enum_fn_decls(out: &mut String, e: &EnumBinding, prefix: &str) {
             );
             let _ = writeln!(
                 out,
-                "{} {}({});",
+                "{m} {} {}({});",
                 field.getter_ret.render_c(prefix),
                 field.getter_symbol,
                 parts.join(", ")
             );
         }
     }
-    let _ = writeln!(out, "void {}({tag}* self);", rich.destroy_symbol);
+    let _ = writeln!(out, "{m} void {}({tag}* self);", rich.destroy_symbol);
     out.push('\n');
 }
 
@@ -156,9 +164,10 @@ fn render_struct_tags(out: &mut String, s: &StructBinding) {
 /// typedef emitted via [`render_struct_tags`].
 fn render_struct_fn_decls(out: &mut String, s: &StructBinding, prefix: &str) {
     let tag = &s.c_tag;
+    let m = pub_macro(prefix);
     emit_doc(out, &s.doc, "");
     fn_decl(out, &s.create, prefix);
-    let _ = writeln!(out, "void {}({tag}* ptr);", s.destroy_symbol);
+    let _ = writeln!(out, "{m} void {}({tag}* ptr);", s.destroy_symbol);
     for field in &s.fields {
         emit_doc(out, &field.doc, "");
         let mut parts = vec![format!("const {tag}* ptr")];
@@ -170,7 +179,7 @@ fn render_struct_fn_decls(out: &mut String, s: &StructBinding, prefix: &str) {
         );
         let _ = writeln!(
             out,
-            "{} {}({});",
+            "{m} {} {}({});",
             field.getter_ret.render_c(prefix),
             field.getter_symbol,
             parts.join(", ")
@@ -180,21 +189,21 @@ fn render_struct_fn_decls(out: &mut String, s: &StructBinding, prefix: &str) {
 
     if let Some(b) = &s.builder {
         let bt = &b.builder_tag;
-        let _ = writeln!(out, "{bt}* {}(void);", b.new_symbol);
+        let _ = writeln!(out, "{m} {bt}* {}(void);", b.new_symbol);
         for (field, (_, setter)) in s.fields.iter().zip(&b.setters) {
             emit_doc(out, &field.doc, "");
             let _ = writeln!(
                 out,
-                "void {setter}({bt}* builder, {});",
+                "{m} void {setter}({bt}* builder, {});",
                 params_str(&field.value_params, prefix)
             );
         }
         let _ = writeln!(
             out,
-            "{tag}* {}({bt}* builder, {prefix}_error* out_err);",
+            "{m} {tag}* {}({bt}* builder, {prefix}_error* out_err);",
             b.build_symbol
         );
-        let _ = writeln!(out, "void {}({bt}* builder);", b.destroy_symbol);
+        let _ = writeln!(out, "{m} void {}({bt}* builder);", b.destroy_symbol);
         out.push('\n');
     }
 }
@@ -263,6 +272,7 @@ pub fn render_module_callback_types(out: &mut String, module: &ModuleBinding, pr
 /// type tags and callback typedefs are assumed already emitted (phases 1a–1c).
 /// Caller controls the leading `// Module:` comment and any framing.
 pub fn render_module_fn_decls(out: &mut String, module: &ModuleBinding, prefix: &str) {
+    let m = pub_macro(prefix);
     for e in &module.enums {
         render_rich_enum_fn_decls(out, e, prefix);
     }
@@ -273,11 +283,11 @@ pub fn render_module_fn_decls(out: &mut String, module: &ModuleBinding, prefix: 
         emit_doc(out, &l.doc, "");
         let _ = writeln!(
             out,
-            "uint64_t {}({} callback, void* context);",
+            "{m} uint64_t {}({} callback, void* context);",
             l.register_symbol, l.callback_c_fn_type
         );
         emit_doc(out, &l.doc, "");
-        let _ = writeln!(out, "void {}(uint64_t id);", l.unregister_symbol);
+        let _ = writeln!(out, "{m} void {}(uint64_t id);", l.unregister_symbol);
     }
     for f in &module.functions {
         emit_doc(out, &f.doc, "");
@@ -293,7 +303,7 @@ pub fn render_module_fn_decls(out: &mut String, module: &ModuleBinding, prefix: 
                 let t = &it.iter_tag;
                 fn_decl(out, &it.launch, prefix);
                 fn_decl(out, &it.next, prefix);
-                let _ = writeln!(out, "void {}({t}* iter);", it.destroy_symbol);
+                let _ = writeln!(out, "{m} void {}({t}* iter);", it.destroy_symbol);
             }
             CallShape::Async(a) => {
                 fn_decl(out, &a.launch, prefix);

@@ -247,6 +247,7 @@ pub fn render_c_header_from_model(
     out.push_str("#include <stddef.h>\n");
     out.push_str("#include <stdbool.h>\n\n");
     out.push_str(&render_abi_prefix_aliases(prefix));
+    out.push_str(&render_visibility_macro(prefix));
     out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
     cabi::render_runtime_decls(&mut out, prefix);
     out.push_str("/*\n");
@@ -264,6 +265,41 @@ pub fn render_c_header_from_model(
     let _ = write!(out, "#endif // {guard}\n\n");
     out.push_str(&render_trailer(CommentStyle::DoubleSlash, filename));
     out
+}
+
+/// Render the `{PREFIX}_PUBLIC` visibility macro block for the given prefix.
+///
+/// References:
+/// - https://gcc.gnu.org/wiki/Visibility
+/// - https://github.com/Dav1dde/glad/blob/e3c14f906127dea49ead20ff4d5878294d08b7ab/glad/generator/c/templates/platform.h#L59-L83
+fn render_visibility_macro(prefix: &str) -> String {
+    let m = format!("{}_PUBLIC", prefix.to_uppercase());
+    let e = format!("{}_PUBLIC_EXPORT", prefix.to_uppercase());
+    format!(
+        "#ifndef {m}\n\
+         #    if defined(_WIN32) || defined(__CYGWIN__)\n\
+         #        if defined({e})\n\
+         #            if defined(__GNUC__)\n\
+         #                define {m} __attribute__ ((dllexport)) extern\n\
+         #            else\n\
+         #                define {m} __declspec(dllexport) extern\n\
+         #            endif\n\
+         #        else // defined({e})\n\
+         #            if defined(__GNUC__)\n\
+         #                define {m} __attribute__ ((dllimport)) extern\n\
+         #            else\n\
+         #                define {m} __declspec(dllimport) extern\n\
+         #            endif\n\
+         #        endif // defined(_WIN32) || defined(__CYGWIN__)\n\
+         #    elif defined(__EMSCRIPTEN__) && defined({e})\n\
+         #        define {m} __attribute__((used)) // EMSCRIPTEN_KEEPALIVE\n\
+         #    elif defined(__GNUC__) && defined({e})\n\
+         #        define {m} __attribute__ ((visibility (\"default\"))) extern\n\
+         #    else\n\
+         #        define {m} extern\n\
+         #    endif\n\
+         #endif // {m}\n\n"
+    )
 }
 
 fn render_c_convenience_c(prefix: &str, input_basename: &str, filename: &str) -> String {

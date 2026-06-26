@@ -1062,7 +1062,7 @@ fn ts_type_for(ty: &TypeRef) -> String {
         | TypeRef::F64 => "number".into(),
         TypeRef::Bool => "boolean".into(),
         TypeRef::StringUtf8 | TypeRef::BorrowedStr => "string".into(),
-        TypeRef::Bytes | TypeRef::BorrowedBytes => "Buffer".into(),
+        TypeRef::Bytes | TypeRef::BorrowedBytes => "Uint8Array<ArrayBuffer>".into(),
         TypeRef::U64 | TypeRef::Handle => "bigint".into(),
         // Structs, enums, and typed handles surface as bare local TS names; a
         // cross-module typed handle (resolved to e.g. `kv.Store`) must name the

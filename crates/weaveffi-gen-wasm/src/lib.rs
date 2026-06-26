@@ -55,6 +55,12 @@ pub struct WasmConfig {
     /// explicit stub that throws at call time, and the orchestrator prints a
     /// warning listing what was skipped. Without this flag, generation fails.
     pub allow_unsupported: bool,
+    /// Emit an Emscripten-compatible loader instead of the standard
+    /// `wasm32-unknown-unknown` fetch-based one. When true the loader accepts
+    /// a pre-initialized Emscripten module object instead of a URL, and all
+    /// WASM symbol accesses use bracket notation with Emscripten export names
+    /// (`_malloc`, `HEAPU8`, etc.).
+    pub emscripten: bool,
     /// Basename of the IDL the CLI was invoked with.
     #[serde(skip)]
     pub input_basename: Option<String>,
@@ -138,11 +144,11 @@ impl LanguageBackend for WasmGenerator {
             ),
             OutputFile::new(
                 wasm_dir.join(&js_filename),
-                render_wasm_js_stub(api, module_name, prefix, input_basename, &js_filename),
+                render_wasm_js_stub(api, module_name, prefix, input_basename, &js_filename, config),
             ),
             OutputFile::new(
                 wasm_dir.join(&dts_filename),
-                render_wasm_dts(api, module_name, input_basename, &dts_filename),
+                render_wasm_dts(api, module_name, input_basename, &dts_filename, config),
             ),
         ]
     }
@@ -642,6 +648,7 @@ fn js_arg_scalar(ty: &TypeRef, val: &str) -> String {
 /// call arguments to `args`, and any post-call cleanup statements to `cleanup`.
 /// `tmp` is a collision-free local-name base. Assumes `wasm` is in scope.
 fn emit_stage_input(
+    rt: &WasmRt,
     out: &mut String,
     indent: &str,
     ty: &TypeRef,
@@ -655,13 +662,13 @@ fn emit_stage_input(
         TypeRef::StringUtf8 | TypeRef::BorrowedStr => {
             w.line(format!("const [{tmp}_p, {tmp}_s] = _cstr(wasm, {value});"));
             args.push(format!("{tmp}_p"));
-            cleanup.push(format!("wasm.weaveffi_dealloc({tmp}_p, {tmp}_s);"));
+            cleanup.push(format!("{};", rt.dealloc(&format!("{tmp}_p"), &format!("{tmp}_s"))));
         }
         TypeRef::Bytes | TypeRef::BorrowedBytes => {
             w.line(format!("const [{tmp}_p, {tmp}_l] = _bytes(wasm, {value});"));
             args.push(format!("{tmp}_p"));
             args.push(format!("{tmp}_l"));
-            cleanup.push(format!("wasm.weaveffi_dealloc({tmp}_p, {tmp}_l);"));
+            cleanup.push(format!("{};", rt.dealloc(&format!("{tmp}_p"), &format!("{tmp}_l"))));
         }
         TypeRef::Struct(_) | TypeRef::TypedHandle(_) => {
             args.push(format!("{value}._handle"));
@@ -692,7 +699,7 @@ fn emit_stage_input(
                 ));
                 args.push(format!("{tmp}_p"));
                 cleanup.push(format!(
-                    "if ({tmp}_p !== 0) wasm.weaveffi_dealloc({tmp}_p, {tmp}_s);"
+                    "if ({tmp}_p !== 0) {};", rt.dealloc(&format!("{tmp}_p"), &format!("{tmp}_s"))
                 ));
             }
             scalar => {
@@ -702,9 +709,9 @@ fn emit_stage_input(
                     format!("if ({value} !== null && {value} !== undefined) {{"),
                     "}",
                     |w| {
-                        w.line(format!("{tmp}_p = wasm.weaveffi_alloc({width});"));
+                        w.line(format!("{tmp}_p = {};", rt.alloc(&width.to_string())));
                         w.line(format!(
-                            "const {tmp}_dv = new DataView(wasm.memory.buffer);"
+                            "const {tmp}_dv = new DataView({});", rt.memory_buf()
                         ));
                         let ind = w.indent_str();
                         let mut sc = String::new();
@@ -721,13 +728,13 @@ fn emit_stage_input(
                 );
                 args.push(format!("{tmp}_p"));
                 cleanup.push(format!(
-                    "if ({tmp}_p !== 0) wasm.weaveffi_dealloc({tmp}_p, {width});"
+                    "if ({tmp}_p !== 0) {};", rt.dealloc(&format!("{tmp}_p"), &width.to_string())
                 ));
             }
         },
         TypeRef::List(inner) => {
             let mut staged = String::new();
-            emit_stage_list(&mut staged, indent, inner, value, tmp, args, cleanup);
+            emit_stage_list(rt, &mut staged, indent, inner, value, tmp, args, cleanup);
             w.raw(staged);
         }
         TypeRef::Map(k, v) => {
@@ -744,6 +751,7 @@ fn emit_stage_input(
             let mut vargs = Vec::new();
             let mut staged = String::new();
             emit_stage_list(
+                rt,
                 &mut staged,
                 indent,
                 k,
@@ -753,6 +761,7 @@ fn emit_stage_input(
                 cleanup,
             );
             emit_stage_list(
+                rt,
                 &mut staged,
                 indent,
                 v,
@@ -775,6 +784,7 @@ fn emit_stage_input(
 /// Stage a JS array `value` of element type `inner` as a packed C array,
 /// pushing `(base, len)` to `args` and the frees to `cleanup`.
 fn emit_stage_list(
+    rt: &WasmRt,
     out: &mut String,
     indent: &str,
     inner: &TypeRef,
@@ -788,7 +798,7 @@ fn emit_stage_list(
     w.line(format!("const {tmp}_arr = {value} || [];"));
     w.line(format!("const {tmp}_n = {tmp}_arr.length;"));
     w.line(format!(
-        "const {tmp}_base = wasm.weaveffi_alloc({tmp}_n ? {tmp}_n * {stride} : 1);"
+        "const {tmp}_base = {};", rt.alloc(&format!("{tmp}_n ? {tmp}_n * {stride} : 1"))
     ));
     match inner {
         TypeRef::StringUtf8 | TypeRef::BorrowedStr => {
@@ -797,22 +807,22 @@ fn emit_stage_list(
                 "for (let i = 0; i < {tmp}_n; i++) {tmp}_ep.push(_cstr(wasm, {tmp}_arr[i]));"
             ));
             w.block("{", "}", |w| {
-                w.line("const dv = new DataView(wasm.memory.buffer);");
+                w.line(format!("const dv = new DataView({});", rt.memory_buf()));
                 w.line(format!("for (let i = 0; i < {tmp}_n; i++) dv.setUint32({tmp}_base + i * 4, {tmp}_ep[i][0], true);"));
             });
             cleanup.push(format!(
-                "for (const [ep, es] of {tmp}_ep) wasm.weaveffi_dealloc(ep, es);"
+                "for (const [ep, es] of {tmp}_ep) {};", rt.dealloc("ep", "es")
             ));
         }
         TypeRef::Struct(_) | TypeRef::TypedHandle(_) => {
             w.block("{", "}", |w| {
-                w.line("const dv = new DataView(wasm.memory.buffer);");
+                w.line(format!("const dv = new DataView({});", rt.memory_buf()));
                 w.line(format!("for (let i = 0; i < {tmp}_n; i++) dv.setInt32({tmp}_base + i * 4, {tmp}_arr[i]._handle, true);"));
             });
         }
         scalar => {
             w.block("{", "}", |w| {
-                w.line("const dv = new DataView(wasm.memory.buffer);");
+                w.line(format!("const dv = new DataView({});", rt.memory_buf()));
                 w.block(format!("for (let i = 0; i < {tmp}_n; i++) {{"), "}", |w| {
                     let ind = w.indent_str();
                     let mut sc = String::new();
@@ -830,7 +840,7 @@ fn emit_stage_list(
         }
     }
     cleanup.push(format!(
-        "wasm.weaveffi_dealloc({tmp}_base, {tmp}_n ? {tmp}_n * {stride} : 1);"
+        "{};", rt.dealloc(&format!("{tmp}_base"), &format!("{tmp}_n ? {tmp}_n * {stride} : 1"))
     ));
     args.push(format!("{tmp}_base"));
     args.push(format!("{tmp}_n"));
@@ -840,6 +850,7 @@ fn emit_stage_list(
 /// Emit `const {target} = ...;` building a JS array of `inner` elements from the
 /// producer-owned C array at `base` (`len` elements). Assumes `wasm` in scope.
 fn emit_read_list_into(
+    rt: &WasmRt,
     out: &mut String,
     indent: &str,
     inner: &TypeRef,
@@ -858,7 +869,7 @@ fn emit_read_list_into(
             let cls = local_type_name(name);
             w.line(format!("const {target} = [];"));
             w.block("{", "}", |w| {
-                w.line("const dv = new DataView(wasm.memory.buffer);");
+                w.line(format!("const dv = new DataView({});", rt.memory_buf()));
                 w.line(format!(
                     "for (let i = 0; i < {len}; i++) {target}.push(new {cls}(wasm, dv.getInt32({base} + i * 4, true)));"
                 ));
@@ -868,7 +879,7 @@ fn emit_read_list_into(
             w.line(format!("const {target} = [];"));
             let elem = wasm_read_scalar_elem(scalar, "dv", base, "i");
             w.block("{", "}", |w| {
-                w.line("const dv = new DataView(wasm.memory.buffer);");
+                w.line(format!("const dv = new DataView({});", rt.memory_buf()));
                 w.line(format!(
                     "for (let i = 0; i < {len}; i++) {target}.push({elem});"
                 ));
@@ -882,6 +893,7 @@ fn emit_read_list_into(
 /// producer-owned parallel key/value C arrays. Assumes `wasm` in scope.
 #[allow(clippy::too_many_arguments)]
 fn emit_read_map_into(
+    rt: &WasmRt,
     out: &mut String,
     indent: &str,
     k: &TypeRef,
@@ -891,8 +903,8 @@ fn emit_read_map_into(
     len: &str,
     target: &str,
 ) {
-    emit_read_list_into(out, indent, k, ka, len, &format!("{target}_k"));
-    emit_read_list_into(out, indent, v, va, len, &format!("{target}_v"));
+    emit_read_list_into(rt, out, indent, k, ka, len, &format!("{target}_k"));
+    emit_read_list_into(rt, out, indent, v, va, len, &format!("{target}_v"));
     let mut w = CodeWriter::two_space().with_depth(indent.len() / 2);
     w.line(format!("const {target} = {{}};"));
     w.line(format!(
@@ -905,6 +917,7 @@ fn emit_read_map_into(
 /// `cleanup`, checks the error slot (when `with_err`), and decodes/returns the
 /// idiomatic value for `ret`. Assumes `wasm` is in scope at `indent`.
 fn emit_return_decode(
+    rt: &WasmRt,
     out: &mut String,
     indent: &str,
     ret: Option<&TypeRef>,
@@ -927,12 +940,12 @@ fn emit_return_decode(
     let mut w = CodeWriter::two_space().with_depth(indent.len() / 2);
     let mut call_args = in_args.to_vec();
     if needs_len {
-        w.line("const _lp = wasm.weaveffi_alloc(4);");
+        w.line(format!("const _lp = {};", rt.alloc("4")));
         call_args.push("_lp".to_string());
     } else if needs_map {
-        w.line("const _kp = wasm.weaveffi_alloc(4);");
-        w.line("const _vp = wasm.weaveffi_alloc(4);");
-        w.line("const _lp = wasm.weaveffi_alloc(4);");
+        w.line(format!("const _kp = {};", rt.alloc("4")));
+        w.line(format!("const _vp = {};", rt.alloc("4")));
+        w.line(format!("const _lp = {};", rt.alloc("4")));
         call_args.push("_kp".to_string());
         call_args.push("_vp".to_string());
         call_args.push("_lp".to_string());
@@ -942,7 +955,7 @@ fn emit_return_decode(
         call_args.push("_err".to_string());
     }
 
-    let call = format!("wasm.{symbol}({})", call_args.join(", "));
+    let call = format!("{}({})", rt.sym(symbol), call_args.join(", "));
     let captures_r = !needs_map && ret.is_some();
     if captures_r {
         w.line(format!("const _r = {call};"));
@@ -959,12 +972,12 @@ fn emit_return_decode(
     }
     out.push_str(&w.finish());
 
-    emit_decode_value(out, indent, ret, "_r");
+    emit_decode_value(rt, out, indent, ret, "_r");
 }
 
 /// Emit the `return ...;` (if any) that converts the raw result `r` plus any
 /// `_lp`/`_kp`/`_vp` out-slots already in scope into the idiomatic value.
-fn emit_decode_value(out: &mut String, indent: &str, ret: Option<&TypeRef>, r: &str) {
+fn emit_decode_value(rt: &WasmRt, out: &mut String, indent: &str, ret: Option<&TypeRef>, r: &str) {
     let Some(ret) = ret else {
         return;
     };
@@ -995,30 +1008,30 @@ fn emit_decode_value(out: &mut String, indent: &str, ret: Option<&TypeRef>, r: &
             w.line(format!("return new {cls}(wasm, {r});"));
         }
         TypeRef::Bytes | TypeRef::BorrowedBytes => {
-            w.line("const _dv = new DataView(wasm.memory.buffer);");
+            w.line(format!("const _dv = new DataView({});", rt.memory_buf()));
             w.line("const _len = _dv.getUint32(_lp, true);");
-            w.line("wasm.weaveffi_dealloc(_lp, 4);");
+            w.line(format!("{};", rt.dealloc("_lp", "4")));
             w.line(format!("return _takeBytes(wasm, {r}, _len);"));
         }
         TypeRef::List(inner) => {
-            w.line("const _dv = new DataView(wasm.memory.buffer);");
+            w.line(format!("const _dv = new DataView({});", rt.memory_buf()));
             w.line("const _len = _dv.getUint32(_lp, true);");
-            w.line("wasm.weaveffi_dealloc(_lp, 4);");
+            w.line(format!("{};", rt.dealloc("_lp", "4")));
             let mut tmp = String::new();
-            emit_read_list_into(&mut tmp, indent, inner, r, "_len", "_out");
+            emit_read_list_into(rt, &mut tmp, indent, inner, r, "_len", "_out");
             w.raw(tmp);
             w.line("return _out;");
         }
         TypeRef::Map(k, v) => {
-            w.line("const _dv = new DataView(wasm.memory.buffer);");
+            w.line(format!("const _dv = new DataView({});", rt.memory_buf()));
             w.line("const _ka = _dv.getUint32(_kp, true);");
             w.line("const _va = _dv.getUint32(_vp, true);");
             w.line("const _len = _dv.getUint32(_lp, true);");
-            w.line("wasm.weaveffi_dealloc(_kp, 4);");
-            w.line("wasm.weaveffi_dealloc(_vp, 4);");
-            w.line("wasm.weaveffi_dealloc(_lp, 4);");
+            w.line(format!("{};", rt.dealloc("_kp", "4")));
+            w.line(format!("{};", rt.dealloc("_vp", "4")));
+            w.line(format!("{};", rt.dealloc("_lp", "4")));
             let mut tmp = String::new();
-            emit_read_map_into(&mut tmp, indent, k, v, "_ka", "_va", "_len", "_out");
+            emit_read_map_into(rt, &mut tmp, indent, k, v, "_ka", "_va", "_len", "_out");
             w.raw(tmp);
             w.line("return _out;");
         }
@@ -1033,14 +1046,14 @@ fn emit_decode_value(out: &mut String, indent: &str, ret: Option<&TypeRef>, r: &
             TypeRef::Bytes | TypeRef::BorrowedBytes | TypeRef::List(_) | TypeRef::Map(_, _) => {
                 // Aggregate optionals: a null base decodes to empty by the readers.
                 let mut tmp = String::new();
-                emit_decode_value(&mut tmp, indent, Some(inner), r);
+                emit_decode_value(rt, &mut tmp, indent, Some(inner), r);
                 w.raw(tmp);
             }
             scalar => {
                 let getter = wasm_read_scalar_elem(scalar, "_dv", r, "0")
                     .replace(&format!("{r} + 0 * {}", wasm_stride(scalar)), r);
                 w.line(format!("if ({r} === 0) return null;"));
-                w.line("const _dv = new DataView(wasm.memory.buffer);");
+                w.line(format!("const _dv = new DataView({});", rt.memory_buf()));
                 w.line(format!("return {getter};"));
             }
         },
@@ -1144,7 +1157,7 @@ fn emit_fn_doc(
     out.push_str(&w.finish());
 }
 
-fn render_wasm_dts(api: &Api, module_name: &str, input_basename: &str, filename: &str) -> String {
+fn render_wasm_dts(api: &Api, module_name: &str, input_basename: &str, filename: &str, config: &WasmConfig) -> String {
     let pascal_name = module_name.to_upper_camel_case();
     let interface_name = format!("{pascal_name}Module");
     let load_fn = format!("load{pascal_name}");
@@ -1193,9 +1206,15 @@ fn render_wasm_dts(api: &Api, module_name: &str, input_basename: &str, filename:
     }
     out.push_str("}\n\n");
 
-    out.push_str(&format!(
-        "export function {load_fn}(url: string): Promise<{interface_name}>;\n\n"
-    ));
+    if config.emscripten {
+        out.push_str(&format!(
+            "export function {load_fn}(module: object): {interface_name};\n\n"
+        ));
+    } else {
+        out.push_str(&format!(
+            "export function {load_fn}(url: string): Promise<{interface_name}>;\n\n"
+        ));
+    }
     out.push_str(&render_trailer(CommentStyle::DoubleSlash, filename));
     out
 }
@@ -1283,12 +1302,68 @@ fn render_dts_module_interface(out: &mut String, m: &Module, module_path: &str, 
     out.push_str(&w.finish());
 }
 
+/// Runtime helper that abstracts over standard WASM and Emscripten JS call
+/// patterns, allowing the same code generator to emit bracket-notation calls
+/// for both environments.
+struct WasmRt {
+    emscripten: bool,
+}
+
+impl WasmRt {
+    fn alloc(&self, size: &str) -> String {
+        if self.emscripten {
+            format!("wasm['_malloc']({})", size)
+        } else {
+            format!("wasm['weaveffi_alloc']({})", size)
+        }
+    }
+    fn dealloc(&self, ptr: &str, len: &str) -> String {
+        if self.emscripten {
+            format!("wasm['_free']({})", ptr)
+        } else {
+            format!("wasm['weaveffi_dealloc']({}, {})", ptr, len)
+        }
+    }
+    fn memory_buf(&self) -> &'static str {
+        if self.emscripten { "wasm['HEAPU8'].buffer" } else { "wasm['memory'].buffer" }
+    }
+    fn sym(&self, name: &str) -> String {
+        if self.emscripten {
+            format!("wasm['_{}']", name)
+        } else {
+            format!("wasm['{}']", name)
+        }
+    }
+    fn free_string(&self) -> String {
+        if self.emscripten {
+            "wasm['_weaveffi_free_string']".to_string()
+        } else {
+            "wasm['weaveffi_free_string']".to_string()
+        }
+    }
+    fn free_bytes(&self) -> String {
+        if self.emscripten {
+            "wasm['_weaveffi_free_bytes']".to_string()
+        } else {
+            "wasm['weaveffi_free_bytes']".to_string()
+        }
+    }
+    fn error_clear(&self) -> String {
+        if self.emscripten {
+            "wasm['_weaveffi_error_clear']".to_string()
+        } else {
+            "wasm['weaveffi_error_clear']".to_string()
+        }
+    }
+}
+
 fn render_wasm_js_stub(
     api: &Api,
     module_name: &str,
     prefix: &str,
     input_basename: &str,
     filename: &str,
+    config: &WasmConfig,
 ) -> String {
     let pascal_name = module_name.to_upper_camel_case();
     let load_fn = format!("load{pascal_name}");
@@ -1296,6 +1371,7 @@ fn render_wasm_js_stub(
     let model = BindingModel::build(api, prefix);
     let by_path: HashMap<&str, &ModuleBinding> =
         model.modules.iter().map(|m| (m.path.as_str(), m)).collect();
+    let rt = WasmRt { emscripten: config.emscripten };
 
     let has_functions = model.modules.iter().any(|m| !m.functions.is_empty());
     let has_async = model.functions().any(|(_, f)| f.is_async);
@@ -1340,8 +1416,8 @@ fn render_wasm_js_stub(
         out.push_str("function _cstr(wasm, str) {\n");
         out.push_str("  const bytes = _enc.encode(str);\n");
         out.push_str("  const size = bytes.length + 1;\n");
-        out.push_str("  const ptr = wasm.weaveffi_alloc(size);\n");
-        out.push_str("  const mem = new Uint8Array(wasm.memory.buffer, ptr, size);\n");
+        out.push_str(&format!("  const ptr = {};\n", rt.alloc("size")));
+        out.push_str(&format!("  const mem = new Uint8Array({}, ptr, size);\n", rt.memory_buf()));
         out.push_str("  mem.set(bytes);\n");
         out.push_str("  mem[bytes.length] = 0;\n");
         out.push_str("  return [ptr, size];\n");
@@ -1349,7 +1425,7 @@ fn render_wasm_js_stub(
         out.push_str("// Read a NUL-terminated C string (0 => null). Does not free.\n");
         out.push_str("function _readCStr(wasm, ptr) {\n");
         out.push_str("  if (ptr === 0) return null;\n");
-        out.push_str("  const mem = new Uint8Array(wasm.memory.buffer);\n");
+        out.push_str(&format!("  const mem = new Uint8Array({});\n", rt.memory_buf()));
         out.push_str("  let end = ptr;\n");
         out.push_str("  while (mem[end] !== 0) end++;\n");
         out.push_str("  return _dec.decode(mem.subarray(ptr, end));\n");
@@ -1357,7 +1433,7 @@ fn render_wasm_js_stub(
         out.push_str("// Read then free a producer-owned C string.\n");
         out.push_str("function _takeCStr(wasm, ptr) {\n");
         out.push_str("  const s = _readCStr(wasm, ptr);\n");
-        out.push_str("  if (ptr !== 0) wasm.weaveffi_free_string(ptr);\n");
+        out.push_str(&format!("  if (ptr !== 0) {}(ptr);\n", rt.free_string()));
         out.push_str("  return s;\n");
         out.push_str("}\n\n");
     }
@@ -1366,17 +1442,15 @@ fn render_wasm_js_stub(
         out.push_str("// Stage a byte buffer; returns [ptr, len]; release with _free(ptr, len).\n");
         out.push_str("function _bytes(wasm, data) {\n");
         out.push_str("  const u8 = data instanceof Uint8Array ? data : new Uint8Array(data);\n");
-        out.push_str("  const ptr = wasm.weaveffi_alloc(u8.length);\n");
-        out.push_str(
-            "  if (u8.length) new Uint8Array(wasm.memory.buffer, ptr, u8.length).set(u8);\n",
-        );
+        out.push_str(&format!("  const ptr = {};\n", rt.alloc("u8.length")));
+        out.push_str(&format!("  if (u8.length) new Uint8Array({}, ptr, u8.length).set(u8);\n", rt.memory_buf()));
         out.push_str("  return [ptr, u8.length];\n");
         out.push_str("}\n\n");
         out.push_str("// Copy then free a producer-owned byte buffer.\n");
         out.push_str("function _takeBytes(wasm, ptr, len) {\n");
         out.push_str("  if (ptr === 0 || len === 0) return new Uint8Array(0);\n");
-        out.push_str("  const copy = new Uint8Array(wasm.memory.buffer, ptr, len).slice();\n");
-        out.push_str("  wasm.weaveffi_free_bytes(ptr, len);\n");
+        out.push_str(&format!("  const copy = new Uint8Array({}, ptr, len).slice();\n", rt.memory_buf()));
+        out.push_str(&format!("  {}(ptr, len);\n", rt.free_bytes()));
         out.push_str("  return copy;\n");
         out.push_str("}\n\n");
     }
@@ -1387,7 +1461,7 @@ fn render_wasm_js_stub(
         out.push_str("function _takeStrArray(wasm, base, len) {\n");
         out.push_str("  const out = [];\n");
         out.push_str("  if (base === 0) return out;\n");
-        out.push_str("  const dv = new DataView(wasm.memory.buffer);\n");
+        out.push_str(&format!("  const dv = new DataView({});\n", rt.memory_buf()));
         out.push_str("  const ptrs = [];\n");
         out.push_str(
             "  for (let i = 0; i < len; i++) ptrs.push(dv.getUint32(base + i * 4, true));\n",
@@ -1400,36 +1474,36 @@ fn render_wasm_js_stub(
     if needs_err {
         out.push_str("// Allocate a zeroed {i32 code, i32 message} error slot.\n");
         out.push_str("function _allocErr(wasm) {\n");
-        out.push_str("  const ptr = wasm.weaveffi_alloc(8);\n");
-        out.push_str("  new Uint8Array(wasm.memory.buffer, ptr, 8).fill(0);\n");
+        out.push_str(&format!("  const ptr = {};\n", rt.alloc("8")));
+        out.push_str(&format!("  new Uint8Array({}, ptr, 8).fill(0);\n", rt.memory_buf()));
         out.push_str("  return ptr;\n");
         out.push_str("}\n\n");
         out.push_str("// Throw (and free the slot) if the error slot carries a non-zero code.\n");
         out.push_str("function _checkErr(wasm, errPtr) {\n");
-        out.push_str("  const dv = new DataView(wasm.memory.buffer);\n");
+        out.push_str(&format!("  const dv = new DataView({});\n", rt.memory_buf()));
         out.push_str("  const code = dv.getInt32(errPtr, true);\n");
         out.push_str("  if (code !== 0) {\n");
         out.push_str("    const msgPtr = dv.getUint32(errPtr + 4, true);\n");
-        out.push_str("    const msg = _readCStr(wasm, msgPtr) || '';\n");
-        out.push_str("    wasm.weaveffi_error_clear(errPtr);\n");
-        out.push_str("    wasm.weaveffi_dealloc(errPtr, 8);\n");
+        out.push_str("    const msg = _readCStr(wasm, msgPtr) || \'\';\n");
+        out.push_str(&format!("    {}(errPtr);\n", rt.error_clear()));
+        out.push_str(&format!("    {};\n", rt.dealloc("errPtr", "8")));
         out.push_str("    throw new Error(`WeaveFFI error ${code}: ${msg}`);\n");
         out.push_str("  }\n");
         out.push_str("}\n\n");
         out.push_str("// Release an error slot on the success path.\n");
         out.push_str("function _freeErr(wasm, errPtr) {\n");
-        out.push_str("  wasm.weaveffi_dealloc(errPtr, 8);\n");
+        out.push_str(&format!("  {};\n", rt.dealloc("errPtr", "8")));
         out.push_str("}\n\n");
         if has_async {
             out.push_str("// Throw if a borrowed (producer-owned) error carries a non-zero\n");
             out.push_str("// code. Used by async callbacks: the producer owns and frees the\n");
             out.push_str("// error struct, so the slot is read but never deallocated here.\n");
             out.push_str("function _checkErrRef(wasm, errPtr) {\n");
-            out.push_str("  const dv = new DataView(wasm.memory.buffer);\n");
+            out.push_str(&format!("  const dv = new DataView({});\n", rt.memory_buf()));
             out.push_str("  const code = dv.getInt32(errPtr, true);\n");
             out.push_str("  if (code === 0) return;\n");
             out.push_str("  const msgPtr = dv.getUint32(errPtr + 4, true);\n");
-            out.push_str("  const msg = _readCStr(wasm, msgPtr) || '';\n");
+            out.push_str("  const msg = _readCStr(wasm, msgPtr) || \'\';\n");
             out.push_str("  throw new Error(`WeaveFFI error ${code}: ${msg}`);\n");
             out.push_str("}\n\n");
         }
@@ -1465,11 +1539,11 @@ fn render_wasm_js_stub(
 
     for module in &model.modules {
         for s in &module.structs {
-            emit_struct_class(&mut out, s);
+            emit_struct_class(&mut out, &rt, s);
         }
         for e in &module.enums {
             if e.is_rich() {
-                emit_rich_enum_class(&mut out, e);
+                emit_rich_enum_class(&rt, &mut out, e);
             }
         }
     }
@@ -1477,11 +1551,15 @@ fn render_wasm_js_stub(
     out.push_str("/**\n");
     out.push_str(" * Load a WeaveFFI WASM module from the given URL.\n");
     out.push_str(" *\n");
-    out.push_str(" * @param {string} url - URL to the `.wasm` file.\n");
-    if api.modules.is_empty() {
-        out.push_str(" * @returns {Promise<WebAssembly.Exports>} The exported WASM functions.\n");
+    if config.emscripten {
+        out.push_str(" * @param {Object} module - Emscripten module object.\n");
     } else {
-        out.push_str(" * @returns {Promise<Object>} The API bindings.\n");
+        out.push_str(" * @param {string} url - URL to the `.wasm` file.\n");
+    }
+    if api.modules.is_empty() {
+        out.push_str(" * @returns The exported WASM functions.\n");
+    } else {
+        out.push_str(" * @returns {import('./weaveffi_wasm').WeaveffiWasmModule} The API bindings.\n");
     }
     out.push_str(" *\n");
     out.push_str(" * Exported functions follow the C ABI naming convention:\n");
@@ -1490,7 +1568,11 @@ fn render_wasm_js_stub(
     ));
     out.push_str(" *\n");
     out.push_str(" * @example\n");
-    out.push_str(&format!(" * const api = await {load_fn}('lib.wasm');\n"));
+    if config.emscripten {
+        out.push_str(&format!(" * const api = {load_fn}(Module);\n"));
+    } else {
+        out.push_str(&format!(" * const api = await {load_fn}('lib.wasm');\n"));
+    }
     out.push_str(" *\n");
     out.push_str(" * // Primitive: plain numbers in, number out.\n");
     out.push_str(" * const sum = api.math.add(1, 2);\n");
@@ -1509,20 +1591,32 @@ fn render_wasm_js_stub(
     out.push_str(" * // List/Map: pass arrays/objects; receive arrays/objects.\n");
     out.push_str(" * const names = api.data.all_names();\n");
     out.push_str(" */\n");
-    out.push_str(&format!("export async function {load_fn}(url) {{\n"));
-    out.push_str("  const response = await fetch(url);\n");
-    out.push_str("  const bytes = await response.arrayBuffer();\n");
-    out.push_str("  const { instance } = await WebAssembly.instantiate(bytes, {});\n");
+    if config.emscripten {
+        out.push_str(&format!("export function {load_fn}(module) {{\n"));
+    } else {
+        out.push_str(&format!("export async function {load_fn}(url) {{\n"));
+        out.push_str("  const response = await fetch(url);\n");
+        out.push_str("  const bytes = await response.arrayBuffer();\n");
+        out.push_str("  const { instance } = await WebAssembly.instantiate(bytes, {});\n");
+    }
 
     if api.modules.is_empty() {
-        out.push_str("  return instance.exports;\n");
+        if config.emscripten {
+            out.push_str("  return module;\n");
+        } else {
+            out.push_str("  return instance.exports;\n");
+        }
     } else {
-        out.push_str("  const wasm = instance.exports;\n\n");
+        if config.emscripten {
+            out.push_str("  const wasm = module;\n\n");
+        } else {
+            out.push_str("  const wasm = instance.exports;\n\n");
+        }
 
         if has_async {
             out.push_str("  let _nextCtxId = 1;\n");
             out.push_str("  const _asyncContexts = new Map();\n");
-            out.push_str("  const _table = wasm.__indirect_function_table;\n\n");
+            out.push_str("  const _table = wasm['__indirect_function_table'];\n\n");
             out.push_str("  function _asyncHandler(ctxId, errPtr, ...results) {\n");
             out.push_str("    const ctx = _asyncContexts.get(ctxId);\n");
             out.push_str("    if (!ctx) return;\n");
@@ -1560,7 +1654,7 @@ fn render_wasm_js_stub(
         out.push_str("  return {\n");
         out.push_str("    _raw: wasm,\n");
         for module in &api.modules {
-            render_js_module_object(&mut out, module, &module.name, &by_path, "    ");
+            render_js_module_object(&mut out, &rt, module, &module.name, &by_path, "    ");
         }
         out.push_str("  };\n");
     }
@@ -1591,6 +1685,7 @@ fn module_tree_has_content(
 
 fn render_js_module_object(
     out: &mut String,
+    rt: &WasmRt,
     m: &Module,
     module_path: &str,
     by_path: &HashMap<&str, &ModuleBinding>,
@@ -1607,10 +1702,10 @@ fn render_js_module_object(
             let mut tmp = String::new();
             match &f.shape {
                 CallShape::Iterator(ib) => {
-                    emit_js_iterator_function_wrapper(&mut tmp, f, ib, &inner)
+                    emit_js_iterator_function_wrapper(rt, &mut tmp, f, ib, &inner)
                 }
-                _ if f.is_async => emit_js_async_function_wrapper(&mut tmp, f, &inner),
-                _ => emit_js_function_wrapper(&mut tmp, f, &inner),
+                _ if f.is_async => emit_js_async_function_wrapper(rt, &mut tmp, f, &inner),
+                _ => emit_js_function_wrapper(rt, &mut tmp, f, &inner),
             }
             w.raw(tmp);
         }
@@ -1634,7 +1729,7 @@ fn render_js_module_object(
         for sub in &m.modules {
             let sub_path = format!("{module_path}_{}", sub.name);
             let mut tmp = String::new();
-            render_js_module_object(&mut tmp, sub, &sub_path, by_path, &inner);
+            render_js_module_object(&mut tmp, rt, sub, &sub_path, by_path, &inner);
             w.raw(tmp);
         }
     });
@@ -1700,7 +1795,7 @@ fn emit_js_rich_enum_factory(out: &mut String, e: &EnumBinding, indent: &str) {
 
 /// Emit a synchronous function as a method `name(params) { ... }` at `indent`,
 /// staging idiomatic inputs, calling the C symbol, and decoding the return.
-fn emit_js_function_wrapper(out: &mut String, f: &FnBinding, indent: &str) {
+fn emit_js_function_wrapper(rt: &WasmRt, out: &mut String, f: &FnBinding, indent: &str) {
     let body = format!("{indent}  ");
     let js_params: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     let mut w = CodeWriter::two_space().with_depth(indent.len() / 2);
@@ -1715,6 +1810,7 @@ fn emit_js_function_wrapper(out: &mut String, f: &FnBinding, indent: &str) {
     let mut cleanup = Vec::new();
     for (i, p) in f.params.iter().enumerate() {
         emit_stage_input(
+            rt,
             &mut inner,
             &body,
             &p.ty,
@@ -1725,6 +1821,7 @@ fn emit_js_function_wrapper(out: &mut String, f: &FnBinding, indent: &str) {
         );
     }
     emit_return_decode(
+        rt,
         &mut inner,
         &body,
         f.ret.as_ref(),
@@ -1741,6 +1838,7 @@ fn emit_js_function_wrapper(out: &mut String, f: &FnBinding, indent: &str) {
 /// Emit an iterator-returning function as a method that drains the iterator
 /// eagerly into a JS array (matching the `T[]` TypeScript shape).
 fn emit_js_iterator_function_wrapper(
+    rt: &WasmRt,
     out: &mut String,
     f: &FnBinding,
     ib: &IteratorBinding,
@@ -1760,6 +1858,7 @@ fn emit_js_iterator_function_wrapper(
     let mut staged = String::new();
     for (i, p) in f.params.iter().enumerate() {
         emit_stage_input(
+            rt,
             &mut staged,
             &body,
             &p.ty,
@@ -1778,8 +1877,8 @@ fn emit_js_iterator_function_wrapper(
         w.raw(&staged);
         w.line("const _err = _allocErr(wasm);");
         w.line(format!(
-            "const _it = wasm.{}({});",
-            f.c_base,
+            "const _it = {}({});",
+            rt.sym(&f.c_base),
             args.join(", ")
         ));
         for stmt in &cleanup {
@@ -1788,14 +1887,14 @@ fn emit_js_iterator_function_wrapper(
         w.line("_checkErr(wasm, _err);");
         w.line("_freeErr(wasm, _err);");
         w.line("const _out = [];");
-        w.line(format!("const _ip = wasm.weaveffi_alloc({stride});"));
+        w.line(format!("const _ip = {};", rt.alloc(&stride.to_string())));
         w.line("const _ierr = _allocErr(wasm);");
         w.block(
-            format!("while (wasm.{}(_it, _ip, _ierr) !== 0) {{", ib.next.symbol),
+            format!("while ({}(_it, _ip, _ierr) !== 0) {{", rt.sym(&ib.next.symbol)),
             "}",
             |w| {
                 w.line("_checkErr(wasm, _ierr);");
-                w.line("const _dv = new DataView(wasm.memory.buffer);");
+                w.line(format!("const _dv = new DataView({});", rt.memory_buf()));
                 match &ib.elem {
                     TypeRef::StringUtf8 | TypeRef::BorrowedStr => {
                         w.line("_out.push(_takeCStr(wasm, _dv.getUint32(_ip, true)));");
@@ -1816,8 +1915,8 @@ fn emit_js_iterator_function_wrapper(
         );
         w.line("_checkErr(wasm, _ierr);");
         w.line("_freeErr(wasm, _ierr);");
-        w.line(format!("wasm.weaveffi_dealloc(_ip, {stride});"));
-        w.line(format!("wasm.{}(_it);", ib.destroy_symbol));
+        w.line(format!("{};", rt.dealloc("_ip", &stride.to_string())));
+        w.line(format!("{}(_it);", rt.sym(&ib.destroy_symbol)));
         w.line("return _out;");
     });
     w.line("},");
@@ -1888,7 +1987,7 @@ fn async_cb_wasm_params(returns: Option<&TypeRef>) -> Vec<&'static str> {
 /// Emit the `unwrap` clause for an async result, or `None` for a void/raw-scalar
 /// result (where `results[0]` is already idiomatic). Assumes the callback was
 /// registered with [`async_cb_wasm_params`] widths.
-fn emit_async_unwrap(out: &mut String, indent: &str, ret: Option<&TypeRef>) {
+fn emit_async_unwrap(rt: &WasmRt, out: &mut String, indent: &str, ret: Option<&TypeRef>) {
     let mut w = CodeWriter::two_space().with_depth(indent.len() / 2);
     let Some(ret) = ret else {
         w.line("_asyncContexts.set(ctxId, { resolve, reject });");
@@ -1945,7 +2044,7 @@ fn emit_async_unwrap(out: &mut String, indent: &str, ret: Option<&TypeRef>) {
                 w.line("const wasm = w;");
                 let ind = w.indent_str();
                 let mut tmp = String::new();
-                emit_read_list_into(&mut tmp, &ind, inner, "base", "len", "_out");
+                emit_read_list_into(rt, &mut tmp, &ind, inner, "base", "len", "_out");
                 w.raw(tmp);
                 w.line("return _out;");
             });
@@ -1955,7 +2054,7 @@ fn emit_async_unwrap(out: &mut String, indent: &str, ret: Option<&TypeRef>) {
                 w.line("const wasm = w;");
                 let ind = w.indent_str();
                 let mut tmp = String::new();
-                emit_read_map_into(&mut tmp, &ind, k, v, "ka", "va", "len", "_out");
+                emit_read_map_into(rt, &mut tmp, &ind, k, v, "ka", "va", "len", "_out");
                 w.raw(tmp);
                 w.line("return _out;");
             });
@@ -1968,7 +2067,7 @@ fn emit_async_unwrap(out: &mut String, indent: &str, ret: Option<&TypeRef>) {
 }
 
 /// Emit an async function as a method returning a `Promise` at `indent`.
-fn emit_js_async_function_wrapper(out: &mut String, f: &FnBinding, indent: &str) {
+fn emit_js_async_function_wrapper(rt: &WasmRt, out: &mut String, f: &FnBinding, indent: &str) {
     let body2 = format!("{indent}    ");
     let js_params: Vec<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     let mut w = CodeWriter::two_space().with_depth(indent.len() / 2);
@@ -1980,12 +2079,13 @@ fn emit_js_async_function_wrapper(out: &mut String, f: &FnBinding, indent: &str)
     // Pre-render the inner-most (depth + 2) fragments that delegate to helpers,
     // so the nested blocks below can splice them at the right depth.
     let mut unwrap = String::new();
-    emit_async_unwrap(&mut unwrap, &body2, f.ret.as_ref());
+    emit_async_unwrap(rt, &mut unwrap, &body2, f.ret.as_ref());
     let mut staged = String::new();
     let mut args = Vec::new();
     let mut cleanup = Vec::new();
     for (i, p) in f.params.iter().enumerate() {
         emit_stage_input(
+            rt,
             &mut staged,
             &body2,
             &p.ty,
@@ -2011,7 +2111,7 @@ fn emit_js_async_function_wrapper(out: &mut String, f: &FnBinding, indent: &str)
                 w.line("const ctxId = _nextCtxId++;");
                 w.raw(&unwrap);
                 w.raw(&staged);
-                w.line(format!("wasm.{}_async({});", f.c_base, args.join(", ")));
+                w.line(format!("{}({});", rt.sym(&format!("{}_async", f.c_base)), args.join(", ")));
                 for stmt in &cleanup {
                     w.line(stmt);
                 }
@@ -2023,7 +2123,7 @@ fn emit_js_async_function_wrapper(out: &mut String, f: &FnBinding, indent: &str)
 
 /// Emit the module-level `class` for a struct: constructor, field getters, and
 /// a static `create(...)` factory.
-fn emit_struct_class(out: &mut String, s: &StructBinding) {
+fn emit_struct_class(out: &mut String, rt: &WasmRt, s: &StructBinding) {
     let cls = &s.name;
     let mut w = CodeWriter::two_space();
     w.block(format!("class {cls} {{"), "}", |w| {
@@ -2033,17 +2133,17 @@ fn emit_struct_class(out: &mut String, s: &StructBinding) {
         });
         for field in &s.fields {
             let mut tmp = String::new();
-            emit_struct_getter(&mut tmp, field);
+            emit_struct_getter(rt, &mut tmp, field);
             w.raw(tmp);
         }
         let mut tmp = String::new();
-        emit_struct_create(&mut tmp, s);
+        emit_struct_create(rt, &mut tmp, s);
         w.raw(tmp);
     });
     w.blank();
     out.push_str(&w.finish());
     if s.builder.is_some() {
-        emit_builder_class(out, s);
+        emit_builder_class(rt, out, s);
     }
 }
 
@@ -2055,7 +2155,7 @@ fn emit_struct_class(out: &mut String, s: &StructBinding) {
 /// constructor signature and `_handle` field match the struct wrapper, so the
 /// existing function-wrapper marshalling (`x._handle` in, `new Shape(wasm, r)`
 /// out; a rich enum lowers to `TypeRef::Struct`) works unchanged.
-fn emit_rich_enum_class(out: &mut String, e: &EnumBinding) {
+fn emit_rich_enum_class(rt: &WasmRt, out: &mut String, e: &EnumBinding) {
     let Some(rich) = e.rich.as_ref() else {
         return;
     };
@@ -2073,6 +2173,7 @@ fn emit_rich_enum_class(out: &mut String, e: &EnumBinding) {
             let ind = w.indent_str();
             let mut tmp = String::new();
             emit_return_decode(
+                rt,
                 &mut tmp,
                 &ind,
                 Some(&TypeRef::I32),
@@ -2087,7 +2188,7 @@ fn emit_rich_enum_class(out: &mut String, e: &EnumBinding) {
         // One static factory per variant (`Shape.circle(2.5)`).
         for v in &rich.variants {
             let mut tmp = String::new();
-            emit_rich_enum_factory(&mut tmp, &e.name, v);
+            emit_rich_enum_factory(rt, &mut tmp, &e.name, v);
             w.raw(tmp);
         }
 
@@ -2099,7 +2200,7 @@ fn emit_rich_enum_class(out: &mut String, e: &EnumBinding) {
                 let mut namespaced = f.clone();
                 namespaced.name = format!("{}_{}", v.name, f.name).to_lower_camel_case();
                 let mut tmp = String::new();
-                emit_struct_getter(&mut tmp, &namespaced);
+                emit_struct_getter(rt, &mut tmp, &namespaced);
                 w.raw(tmp);
             }
         }
@@ -2107,7 +2208,7 @@ fn emit_rich_enum_class(out: &mut String, e: &EnumBinding) {
         // Explicit cleanup: release the producer-owned handle exactly once.
         w.block("free() {", "}", |w| {
             w.block("if (this._handle !== 0) {", "}", |w| {
-                w.line(format!("this._wasm.{}(this._handle);", rich.destroy_symbol));
+                w.line(format!("this._wasm['{}']({});", rich.destroy_symbol, "this._handle"));
                 w.line("this._handle = 0;");
             });
         });
@@ -2127,7 +2228,7 @@ fn emit_rich_enum_class(out: &mut String, e: &EnumBinding) {
 /// each associated-data field (reusing the struct-field input marshalling),
 /// invoke the variant constructor, and return the wrapped instance. A unit
 /// variant takes only `wasm`.
-fn emit_rich_enum_factory(out: &mut String, enum_name: &str, v: &RichVariantBinding) {
+fn emit_rich_enum_factory(rt: &WasmRt, out: &mut String, enum_name: &str, v: &RichVariantBinding) {
     let factory = v.name.to_lower_camel_case();
     let params: Vec<String> = v.fields.iter().map(|f| f.name.clone()).collect();
     let sig = if params.is_empty() {
@@ -2143,6 +2244,7 @@ fn emit_rich_enum_factory(out: &mut String, enum_name: &str, v: &RichVariantBind
         let mut cleanup = Vec::new();
         for (i, f) in v.fields.iter().enumerate() {
             emit_stage_input(
+                rt,
                 &mut inner,
                 &ind,
                 &f.ty,
@@ -2154,6 +2256,7 @@ fn emit_rich_enum_factory(out: &mut String, enum_name: &str, v: &RichVariantBind
         }
         let ret = TypeRef::Struct(enum_name.to_string());
         emit_return_decode(
+            rt,
             &mut inner,
             &ind,
             Some(&ret),
@@ -2168,13 +2271,14 @@ fn emit_rich_enum_factory(out: &mut String, enum_name: &str, v: &RichVariantBind
 }
 
 /// Emit one `get field() { ... }` accessor that decodes the C getter's return.
-fn emit_struct_getter(out: &mut String, field: &FieldBinding) {
+fn emit_struct_getter(rt: &WasmRt, out: &mut String, field: &FieldBinding) {
     let mut w = CodeWriter::two_space().with_depth(1);
     w.block(format!("get {}() {{", field.name), "}", |w| {
         w.line("const wasm = this._wasm;");
         let ind = w.indent_str();
         let mut tmp = String::new();
         emit_return_decode(
+            rt,
             &mut tmp,
             &ind,
             Some(&field.ty),
@@ -2190,7 +2294,7 @@ fn emit_struct_getter(out: &mut String, field: &FieldBinding) {
 
 /// Emit `static create(wasm, <fields...>)` that stages every field and returns a
 /// wrapped instance.
-fn emit_struct_create(out: &mut String, s: &StructBinding) {
+fn emit_struct_create(rt: &WasmRt, out: &mut String, s: &StructBinding) {
     let params: Vec<String> = s.fields.iter().map(|f| f.name.clone()).collect();
     let mut w = CodeWriter::two_space().with_depth(1);
     w.block(
@@ -2203,6 +2307,7 @@ fn emit_struct_create(out: &mut String, s: &StructBinding) {
             let mut cleanup = Vec::new();
             for (i, f) in s.fields.iter().enumerate() {
                 emit_stage_input(
+                    rt,
                     &mut inner,
                     &ind,
                     &f.ty,
@@ -2214,6 +2319,7 @@ fn emit_struct_create(out: &mut String, s: &StructBinding) {
             }
             let ret = TypeRef::Struct(s.name.clone());
             emit_return_decode(
+                rt,
                 &mut inner,
                 &ind,
                 Some(&ret),
@@ -2229,7 +2335,7 @@ fn emit_struct_create(out: &mut String, s: &StructBinding) {
 }
 
 /// Emit the fluent `class XBuilder` for a struct that opted into a builder.
-fn emit_builder_class(out: &mut String, s: &StructBinding) {
+fn emit_builder_class(rt: &WasmRt, out: &mut String, s: &StructBinding) {
     let Some(b) = &s.builder else {
         return;
     };
@@ -2238,7 +2344,7 @@ fn emit_builder_class(out: &mut String, s: &StructBinding) {
     w.block(format!("class {cls}Builder {{"), "}", |w| {
         w.block("constructor(wasm) {", "}", |w| {
             w.line("this._wasm = wasm;");
-            w.line(format!("this._b = wasm.{}();", b.new_symbol));
+            w.line(format!("this._b = {}();", rt.sym(&b.new_symbol)));
         });
         for (field, (_fname, setter)) in s.fields.iter().zip(&b.setters) {
             w.block(format!("{}(value) {{", field.name), "}", |w| {
@@ -2248,6 +2354,7 @@ fn emit_builder_class(out: &mut String, s: &StructBinding) {
                 let mut cleanup = Vec::new();
                 let mut staged = String::new();
                 emit_stage_input(
+                    rt,
                     &mut staged,
                     &ind,
                     &field.ty,
@@ -2257,7 +2364,7 @@ fn emit_builder_class(out: &mut String, s: &StructBinding) {
                     &mut cleanup,
                 );
                 w.raw(staged);
-                w.line(format!("wasm.{}({});", setter, args.join(", ")));
+                w.line(format!("{}({});", rt.sym(setter), args.join(", ")));
                 for stmt in &cleanup {
                     w.line(stmt);
                 }
@@ -2270,6 +2377,7 @@ fn emit_builder_class(out: &mut String, s: &StructBinding) {
             let ret = TypeRef::Struct(cls.clone());
             let mut tmp = String::new();
             emit_return_decode(
+                rt,
                 &mut tmp,
                 &ind,
                 Some(&ret),
@@ -2458,6 +2566,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(js.contains("register_message_listener() {"), "{js}");
         assert!(js.contains("unregister_message_listener() {"), "{js}");
@@ -2475,6 +2584,7 @@ mod tests {
             DEFAULT_MODULE_NAME,
             "weaveffi.yml",
             "weaveffi_wasm.d.ts",
+            &WasmConfig::default(),
         );
         assert!(!dts.contains("register_message_listener"), "{dts}");
         assert!(dts.contains("send(text: string)"), "{dts}");
@@ -2535,9 +2645,10 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(js.contains("@param {string} url"));
-        assert!(js.contains("@returns {Promise<WebAssembly.Exports>}"));
+        assert!(js.contains("@returns The exported WASM functions."));
         assert!(js.contains("@example"));
     }
 
@@ -2549,6 +2660,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(js.contains("Struct: returns a wrapper instance exposing field getters."));
         assert!(js.contains("Enum: pass the integer discriminant."));
@@ -2564,6 +2676,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(js.contains("Handles   -> i32 pointer into linear memory (0 = null/absent)"));
         assert!(js.contains("Enums     -> i32 discriminant value"));
@@ -2872,9 +2985,10 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(js.contains("add(a, b)"));
-        assert!(js.contains("wasm.weaveffi_math_add(a, b, _err)"));
+        assert!(js.contains("wasm['weaveffi_math_add'](a, b, _err)"));
         assert!(js.contains("class Point"));
         assert!(js.contains("get x()"));
         assert!(js.contains("get y()"));
@@ -2944,6 +3058,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(js.contains("function _cstr(wasm, str)"));
         assert!(js.contains("function _readCStr(wasm, ptr)"));
@@ -2953,7 +3068,7 @@ mod tests {
         assert!(js.contains("_cstr(wasm, name)"));
         assert!(js.contains("_takeCStr(wasm,"));
         assert!(js.contains("greet(name)"));
-        assert!(js.contains("wasm.weaveffi_greeting_greet("));
+        assert!(js.contains("wasm['weaveffi_greeting_greet']("));
     }
 
     #[test]
@@ -2965,6 +3080,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(js.contains("function _allocErr(wasm)"));
         assert!(js.contains("function _checkErr(wasm, errPtr)"));
@@ -2979,6 +3095,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(js.contains("const _err = _allocErr(wasm)"));
         assert!(js.contains("_checkErr(wasm, _err)"));
@@ -2992,6 +3109,7 @@ mod tests {
             DEFAULT_MODULE_NAME,
             "weaveffi.yml",
             "weaveffi_wasm.d.ts",
+            &WasmConfig::default(),
         );
         assert!(
             dts.contains("@throws"),
@@ -3070,6 +3188,7 @@ mod tests {
             DEFAULT_MODULE_NAME,
             "weaveffi.yml",
             "weaveffi_wasm.d.ts",
+            &WasmConfig::default(),
         );
         assert!(
             dts.contains("contact: Contact"),
@@ -3081,6 +3200,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(
             js.contains("contact._handle"),
@@ -3131,6 +3251,7 @@ mod tests {
             DEFAULT_MODULE_NAME,
             "weaveffi.yml",
             "weaveffi_wasm.d.ts",
+            &WasmConfig::default(),
         );
         assert!(
             dts.contains("(Contact | null)[] | null"),
@@ -3172,6 +3293,7 @@ mod tests {
             DEFAULT_MODULE_NAME,
             "weaveffi.yml",
             "weaveffi_wasm.d.ts",
+            &WasmConfig::default(),
         );
         assert!(
             dts.contains("Record<string, number[]>"),
@@ -3246,6 +3368,7 @@ mod tests {
             DEFAULT_MODULE_NAME,
             "weaveffi.yml",
             "weaveffi_wasm.d.ts",
+            &WasmConfig::default(),
         );
         assert!(
             dts.contains("Record<Color, Contact>"),
@@ -3295,6 +3418,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(
             js.contains("_cstr(wasm, name)"),
@@ -3364,6 +3488,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(
             js.contains("_r === 0 ? null : new Contact(wasm, _r)"),
@@ -3403,6 +3528,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(
             js.contains("new Promise"),
@@ -3425,7 +3551,7 @@ mod tests {
             "should register trampoline in function table: {js}"
         );
         assert!(
-            js.contains("weaveffi_math_compute_async("),
+            js.contains("'weaveffi_math_compute_async']("),
             "should call the _async export: {js}"
         );
         assert!(
@@ -3472,6 +3598,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         let trampoline_count = js.matches("_registerTrampoline").count();
         let set_count = js.matches("_asyncContexts.set(ctxId").count();
@@ -3547,6 +3674,7 @@ mod tests {
             DEFAULT_MODULE_NAME,
             "weaveffi.yml",
             "weaveffi_wasm.d.ts",
+            &WasmConfig::default(),
         );
         assert!(
             dts.contains("compute(x: number): Promise<number>"),
@@ -3606,6 +3734,7 @@ mod tests {
             DEFAULT_MODULE_NAME,
             "weaveffi.yml",
             "weaveffi_wasm.d.ts",
+            &WasmConfig::default(),
         );
         assert!(
             dts.contains("parent:"),
@@ -3629,6 +3758,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(
             js.contains("weaveffi_parent_outer_fn"),
@@ -3693,6 +3823,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi.d.ts",
+            &WasmConfig::default(),
         );
         assert!(dts.contains("Performs a thing."), "{dts}");
     }
@@ -3704,6 +3835,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi.d.ts",
+            &WasmConfig::default(),
         );
         assert!(dts.contains("/** An item we track. */"), "{dts}");
     }
@@ -3715,6 +3847,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi.d.ts",
+            &WasmConfig::default(),
         );
         assert!(dts.contains("/** Kind of item. */"), "{dts}");
         assert!(dts.contains("/** A small one */"), "{dts}");
@@ -3727,6 +3860,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi.d.ts",
+            &WasmConfig::default(),
         );
         assert!(dts.contains("/** Stable id */"), "{dts}");
     }
@@ -3738,6 +3872,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi.d.ts",
+            &WasmConfig::default(),
         );
         assert!(dts.contains("@param x the input value"), "{dts}");
     }
@@ -3750,6 +3885,7 @@ mod tests {
             "myffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         // User-exported symbols honor the configured C ABI prefix.
         assert!(
@@ -3913,6 +4049,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         // Opaque-handle wrapper class, like a struct.
         assert!(
@@ -3926,7 +4063,7 @@ mod tests {
         // Tag reader + frozen discriminant map.
         assert!(js.contains("  get tag() {"), "missing tag reader: {js}");
         assert!(
-            js.contains("wasm.weaveffi_shapes_Shape_tag(this._handle)"),
+            js.contains("wasm['weaveffi_shapes_Shape_tag'](this._handle)"),
             "tag reader must call the tag symbol: {js}"
         );
         assert!(
@@ -3948,7 +4085,7 @@ mod tests {
             "missing labeled(label, count): {js}"
         );
         assert!(
-            js.contains("wasm.weaveffi_shapes_Shape_Circle_new(radius, _err)"),
+            js.contains("wasm['weaveffi_shapes_Shape_Circle_new'](radius, _err)"),
             "circle factory must call the variant constructor: {js}"
         );
         // String payload staged via the shared _cstr helper.
@@ -3970,13 +4107,13 @@ mod tests {
             "missing labeled getters: {js}"
         );
         assert!(
-            js.contains("wasm.weaveffi_shapes_Shape_Circle_get_radius(this._handle)"),
+            js.contains("wasm['weaveffi_shapes_Shape_Circle_get_radius'](this._handle)"),
             "getter must call the field getter symbol: {js}"
         );
         // Explicit cleanup via the destroy symbol.
         assert!(js.contains("  free() {"), "missing free(): {js}");
         assert!(
-            js.contains("this._wasm.weaveffi_shapes_Shape_destroy(this._handle)"),
+            js.contains("this._wasm['weaveffi_shapes_Shape_destroy'](this._handle)"),
             "free must call the destroy symbol: {js}"
         );
     }
@@ -3989,6 +4126,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         // The rich enum must NOT be emitted as a by-value discriminant object
         // (which would also collide with the class declaration).
@@ -4011,6 +4149,7 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         assert!(
             js.contains("Shape: {"),
@@ -4038,15 +4177,16 @@ mod tests {
             "weaveffi",
             "weaveffi.yml",
             "weaveffi_wasm.js",
+            &WasmConfig::default(),
         );
         // A rich enum lowers to TypeRef::Struct, so functions pass the handle in
         // and wrap the returned handle out, identical to a struct.
         assert!(
-            js.contains("wasm.weaveffi_shapes_describe(shape._handle, _err)"),
+            js.contains("wasm['weaveffi_shapes_describe'](shape._handle, _err)"),
             "describe must pass the enum handle: {js}"
         );
         assert!(
-            js.contains("wasm.weaveffi_shapes_scale(shape._handle, factor, _err)"),
+            js.contains("wasm['weaveffi_shapes_scale'](shape._handle, factor, _err)"),
             "scale must pass the enum handle: {js}"
         );
         assert!(
@@ -4070,6 +4210,7 @@ mod tests {
             DEFAULT_MODULE_NAME,
             "weaveffi.yml",
             "weaveffi_wasm.d.ts",
+            &WasmConfig::default(),
         );
         assert!(
             dts.contains("export declare class Shape {"),

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>WeaveFFI Rainbow Cube</title>
+  <style>
+    body { font-family: sans-serif; background: #111; color: #eee; padding: 16px; }
+    canvas, img { display: inline-block; vertical-align: top; border: 1px solid #444; }
+    #status { margin-top: 8px; font-size: 12px; color: #8f8; }
+  </style>
+</head>
+<body>
+  <h3>WeaveFFI opengl-icon-c sample</h3>
+  <p>
+    Left: WebGL canvas &nbsp;|&nbsp; Right: BMP decoded via <code>render_bmp()</code>
+  </p>
+  <!-- The Emscripten WebGL context attaches to this canvas by name (#canvas). -->
+  <canvas id="canvas" width="256" height="256"></canvas>
+  <img id="bmp-out" width="256" height="256" alt="BMP output">
+  <div id="status">Loading weaveffi.js…</div>
+
+  <script>
+    /* Define Module before the script tag so Emscripten picks up onRuntimeInitialized. */
+    var Module = {
+      onRuntimeInitialized: function () {
+        document.getElementById("status").textContent = "GL initialized, rendering…";
+
+        /* Initialize the offscreen GL context and FBO at 256×256. */
+        var rc = Module._weaveffi_cube_initialize(256, 256, 0);
+        if (rc !== 0) {
+          document.getElementById("status").textContent = "initialize() failed: " + rc;
+          return;
+        }
+
+        /* Allocate a pointer-sized slot on the Emscripten heap for out_len. */
+        var lenPtr = Module._malloc(8);
+
+        /* Render one frame and get back a pointer to the BMP buffer. */
+        var bmpPtr = Module._weaveffi_cube_render_bmp(lenPtr, 0);
+        var len    = Module.getValue(lenPtr, "i32");
+        Module._free(lenPtr);
+
+        if (!bmpPtr || len <= 0) {
+          document.getElementById("status").textContent = "render_bmp() returned null";
+          return;
+        }
+
+        /* Copy the BMP bytes from WASM memory and display in an <img>. */
+        var bytes = new Uint8Array(Module.HEAPU8.buffer, bmpPtr, len);
+        var blob  = new Blob([bytes], { type: "image/bmp" });
+        document.getElementById("bmp-out").src = URL.createObjectURL(blob);
+
+        document.getElementById("status").textContent =
+          "Done. BMP size: " + len + " bytes.";
+
+        Module._weaveffi_cube_finalize(0);
+      }
+    };
+  </script>
+  <!--
+    Copy weaveffi.js (Emscripten single-file output) next to this HTML file,
+    then open directly from disk: file:///path/to/test.html
+    No web server required.
+  -->
+  <script src="weaveffi.js"></script>
+</body>
+</html>

@@ -1,0 +1,21 @@
+version: "0.4.0"
+package:
+  name: rainbow
+  version: "1.0.0"
+  description: Rainbow cube OpenGL sample demonstrating a C producer with WeaveFFI.
+modules:
+  - name: cube
+    functions:
+      - name: initialize
+        doc: Create a GL context, compile shaders, allocate the FBO, and pre-allocate the BMP output buffer.
+        params:
+          - { name: width,  type: i32 }
+          - { name: height, type: i32 }
+        return: i32
+      - name: finalize
+        doc: Tear down all GL resources and free the BMP buffer.
+        params: []
+      - name: render_bmp
+        doc: Render one frame to the offscreen FBO and return a pointer to the pre-allocated BMP buffer.
+        params: []
+        return: bytes

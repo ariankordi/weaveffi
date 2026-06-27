@@ -11,102 +11,178 @@
 #else /* native: OpenGL 3.3 via glheadless.h */
 #  define GLHEADLESS_IMPLEMENTATION_STATIC
 #  include "glheadless.h"
-#  include <stddef.h> /* ptrdiff_t */
 
-/* Minimal GL types (pasted from GLES3/gl3.h / glad — avoid pulling a GL header). */
-typedef unsigned int  GLenum;
-typedef unsigned int  GLbitfield;
-typedef unsigned char GLboolean;
-typedef int           GLint;
-typedef unsigned int  GLuint;
-typedef int           GLsizei;
-typedef float         GLfloat;
-typedef char          GLchar;
-typedef ptrdiff_t     GLsizeiptr;
+#  ifdef __APPLE__
+/* glheadless.h pulled in <OpenGL/gl3.h>; all GL types, constants, and functions
+   are already declared as direct ABI symbols from OpenGL.framework. */
+static void load_gl_procs(void) { }
 
-/* GL constants used here. */
-#define GL_FALSE                  0
-#define GL_TRUE                   1
-#define GL_DEPTH_TEST             0x0B71
-#define GL_LESS                   0x0201
-#define GL_COLOR_BUFFER_BIT       0x00004000
-#define GL_DEPTH_BUFFER_BIT       0x00000100
-#define GL_RGBA                   0x1908
-#define GL_UNSIGNED_BYTE          0x1401
-#define GL_UNSIGNED_SHORT         0x1403
-#define GL_FLOAT                  0x1406
-#define GL_TRIANGLES              0x0004
-#define GL_TEXTURE_2D             0x0DE1
-#define GL_TEXTURE_WRAP_S         0x2802
-#define GL_TEXTURE_WRAP_T         0x2803
-#define GL_TEXTURE_MIN_FILTER     0x2801
-#define GL_TEXTURE_MAG_FILTER     0x2800
-#define GL_LINEAR                 0x2601
-#define GL_CLAMP_TO_EDGE          0x812F
-#define GL_FRAMEBUFFER            0x8D40
-#define GL_RENDERBUFFER           0x8D41
-#define GL_COLOR_ATTACHMENT0      0x8CE0
-#define GL_DEPTH_ATTACHMENT       0x8D00
-#define GL_FRAMEBUFFER_COMPLETE   0x8CD5
-#define GL_DEPTH_COMPONENT16      0x81A5
-#define GL_ARRAY_BUFFER           0x8892
-#define GL_ELEMENT_ARRAY_BUFFER   0x8893
-#define GL_STATIC_DRAW            0x88B4
-#define GL_VERTEX_SHADER          0x8B31
-#define GL_FRAGMENT_SHADER        0x8B30
-#define GL_COMPILE_STATUS         0x8B81
-#define GL_LINK_STATUS            0x8B82
+#  else  /* Linux / Windows */
+#    include <stddef.h> /* ptrdiff_t */
 
-/* All GL functions go through proc-loading — avoids any link-time ABI concern. */
-static void       (*glViewport)(GLint, GLint, GLsizei, GLsizei);
-static void       (*glClearColor)(GLfloat, GLfloat, GLfloat, GLfloat);
-static void       (*glClear)(GLbitfield);
-static void       (*glEnable)(GLenum);
-static void       (*glDepthFunc)(GLenum);
-static void       (*glReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
-static void       (*glGenTextures)(GLsizei, GLuint*);
-static void       (*glBindTexture)(GLenum, GLuint);
-static void       (*glTexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
-static void       (*glTexParameteri)(GLenum, GLenum, GLint);
-static void       (*glDeleteTextures)(GLsizei, const GLuint*);
-static void       (*glDrawElements)(GLenum, GLsizei, GLenum, const void*);
-static GLuint     (*glCreateShader)(GLenum);
-static void       (*glShaderSource)(GLuint, GLsizei, const GLchar* const*, const GLint*);
-static void       (*glCompileShader)(GLuint);
-static void       (*glGetShaderiv)(GLuint, GLenum, GLint*);
-static GLuint     (*glCreateProgram)(void);
-static void       (*glAttachShader)(GLuint, GLuint);
-static void       (*glBindAttribLocation)(GLuint, GLuint, const GLchar*);
-static void       (*glLinkProgram)(GLuint);
-static void       (*glGetProgramiv)(GLuint, GLenum, GLint*);
-static void       (*glUseProgram)(GLuint);
-static void       (*glDeleteShader)(GLuint);
-static void       (*glDeleteProgram)(GLuint);
-static GLint      (*glGetUniformLocation)(GLuint, const GLchar*);
-static void       (*glUniformMatrix4fv)(GLint, GLsizei, GLboolean, const GLfloat*);
-static void       (*glGenBuffers)(GLsizei, GLuint*);
-static void       (*glBindBuffer)(GLenum, GLuint);
-static void       (*glBufferData)(GLenum, GLsizeiptr, const void*, GLenum);
-static void       (*glDeleteBuffers)(GLsizei, const GLuint*);
-static void       (*glVertexAttribPointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void*);
-static void       (*glEnableVertexAttribArray)(GLuint);
-static void       (*glGenVertexArrays)(GLsizei, GLuint*);
-static void       (*glBindVertexArray)(GLuint);
-static void       (*glDeleteVertexArrays)(GLsizei, const GLuint*);
-static void       (*glGenFramebuffers)(GLsizei, GLuint*);
-static void       (*glBindFramebuffer)(GLenum, GLuint);
-static void       (*glFramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
-static GLenum     (*glCheckFramebufferStatus)(GLenum);
-static void       (*glDeleteFramebuffers)(GLsizei, const GLuint*);
-static void       (*glGenRenderbuffers)(GLsizei, GLuint*);
-static void       (*glBindRenderbuffer)(GLenum, GLuint);
-static void       (*glRenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
-static void       (*glFramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
-static void       (*glDeleteRenderbuffers)(GLsizei, const GLuint*);
+/* GL types: guarded so they don't conflict with <GL/gl.h> on Windows. */
+#    ifndef GL_FALSE
+typedef unsigned int   GLenum;
+typedef unsigned int   GLbitfield;
+typedef unsigned char  GLboolean;
+typedef int            GLint;
+typedef unsigned int   GLuint;
+typedef int            GLsizei;
+typedef float          GLfloat;
+typedef char           GLchar;
+#    endif
+/* GLsizeiptr is a GL 1.5 type absent from old Windows gl.h; always define it. */
+#    ifndef GL_SIZEIPTR_DEFINED
+typedef ptrdiff_t GLsizeiptr;
+#      define GL_SIZEIPTR_DEFINED
+#    endif
 
-/* Suppress -Wpedantic: C99/C11 allow void* → function pointer via POSIX (dlsym). */
-#define LOAD(fn) (*(void**)&gl##fn = (GLHeadless_GetProcAddress)("gl" #fn))
+/* GL 1.x constants (skip if already provided by a platform GL header). */
+#    ifndef GL_FALSE
+#      define GL_FALSE             0
+#      define GL_TRUE              1
+#      define GL_DEPTH_TEST        0x0B71
+#      define GL_LESS              0x0201
+#      define GL_COLOR_BUFFER_BIT  0x00004000
+#      define GL_DEPTH_BUFFER_BIT  0x00000100
+#      define GL_RGBA              0x1908
+#      define GL_UNSIGNED_BYTE     0x1401
+#      define GL_UNSIGNED_SHORT    0x1403
+#      define GL_FLOAT             0x1406
+#      define GL_TRIANGLES         0x0004
+#      define GL_TEXTURE_2D        0x0DE1
+#      define GL_TEXTURE_WRAP_S    0x2802
+#      define GL_TEXTURE_WRAP_T    0x2803
+#      define GL_TEXTURE_MIN_FILTER 0x2801
+#      define GL_TEXTURE_MAG_FILTER 0x2800
+#      define GL_LINEAR            0x2601
+#    endif
 
+/* GL 2.0+ constants: individually guarded since old gl.h might not have them. */
+#    ifndef GL_CLAMP_TO_EDGE
+#      define GL_CLAMP_TO_EDGE     0x812F
+#    endif
+#    ifndef GL_DEPTH_COMPONENT16
+#      define GL_DEPTH_COMPONENT16 0x81A5
+#    endif
+#    ifndef GL_FRAMEBUFFER
+#      define GL_FRAMEBUFFER           0x8D40
+#      define GL_RENDERBUFFER          0x8D41
+#      define GL_COLOR_ATTACHMENT0     0x8CE0
+#      define GL_DEPTH_ATTACHMENT      0x8D00
+#      define GL_FRAMEBUFFER_COMPLETE  0x8CD5
+#    endif
+#    ifndef GL_ARRAY_BUFFER
+#      define GL_ARRAY_BUFFER          0x8892
+#      define GL_ELEMENT_ARRAY_BUFFER  0x8893
+#      define GL_STATIC_DRAW           0x88E4
+#    endif
+#    ifndef GL_VERTEX_SHADER
+#      define GL_VERTEX_SHADER    0x8B31
+#      define GL_FRAGMENT_SHADER  0x8B30
+#      define GL_COMPILE_STATUS   0x8B81
+#      define GL_LINK_STATUS      0x8B82
+#    endif
+
+/* Function pointers use a gl_ prefix to avoid redefinition errors against any
+   GL 1.x function declarations that platform headers (e.g. Windows gl.h) provide.
+   #define aliases restore the standard names for the rest of this file. */
+static void     (*gl_Viewport)(GLint, GLint, GLsizei, GLsizei);
+static void     (*gl_ClearColor)(GLfloat, GLfloat, GLfloat, GLfloat);
+static void     (*gl_Clear)(GLbitfield);
+static void     (*gl_Enable)(GLenum);
+static void     (*gl_DepthFunc)(GLenum);
+static void     (*gl_ReadPixels)(GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, void*);
+static void     (*gl_GenTextures)(GLsizei, GLuint*);
+static void     (*gl_BindTexture)(GLenum, GLuint);
+static void     (*gl_TexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void*);
+static void     (*gl_TexParameteri)(GLenum, GLenum, GLint);
+static void     (*gl_DeleteTextures)(GLsizei, const GLuint*);
+static void     (*gl_DrawElements)(GLenum, GLsizei, GLenum, const void*);
+static GLuint   (*gl_CreateShader)(GLenum);
+static void     (*gl_ShaderSource)(GLuint, GLsizei, const GLchar* const*, const GLint*);
+static void     (*gl_CompileShader)(GLuint);
+static void     (*gl_GetShaderiv)(GLuint, GLenum, GLint*);
+static GLuint   (*gl_CreateProgram)(void);
+static void     (*gl_AttachShader)(GLuint, GLuint);
+static void     (*gl_BindAttribLocation)(GLuint, GLuint, const GLchar*);
+static void     (*gl_LinkProgram)(GLuint);
+static void     (*gl_GetProgramiv)(GLuint, GLenum, GLint*);
+static void     (*gl_UseProgram)(GLuint);
+static void     (*gl_DeleteShader)(GLuint);
+static void     (*gl_DeleteProgram)(GLuint);
+static GLint    (*gl_GetUniformLocation)(GLuint, const GLchar*);
+static void     (*gl_UniformMatrix4fv)(GLint, GLsizei, GLboolean, const GLfloat*);
+static void     (*gl_GenBuffers)(GLsizei, GLuint*);
+static void     (*gl_BindBuffer)(GLenum, GLuint);
+static void     (*gl_BufferData)(GLenum, GLsizeiptr, const void*, GLenum);
+static void     (*gl_DeleteBuffers)(GLsizei, const GLuint*);
+static void     (*gl_VertexAttribPointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void*);
+static void     (*gl_EnableVertexAttribArray)(GLuint);
+static void     (*gl_GenVertexArrays)(GLsizei, GLuint*);
+static void     (*gl_BindVertexArray)(GLuint);
+static void     (*gl_DeleteVertexArrays)(GLsizei, const GLuint*);
+static void     (*gl_GenFramebuffers)(GLsizei, GLuint*);
+static void     (*gl_BindFramebuffer)(GLenum, GLuint);
+static void     (*gl_FramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
+static GLenum   (*gl_CheckFramebufferStatus)(GLenum);
+static void     (*gl_DeleteFramebuffers)(GLsizei, const GLuint*);
+static void     (*gl_GenRenderbuffers)(GLsizei, GLuint*);
+static void     (*gl_BindRenderbuffer)(GLenum, GLuint);
+static void     (*gl_RenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
+static void     (*gl_FramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
+static void     (*gl_DeleteRenderbuffers)(GLsizei, const GLuint*);
+
+/* Map standard names → function pointers for the rest of this translation unit. */
+#    define glViewport               gl_Viewport
+#    define glClearColor             gl_ClearColor
+#    define glClear                  gl_Clear
+#    define glEnable                 gl_Enable
+#    define glDepthFunc              gl_DepthFunc
+#    define glReadPixels             gl_ReadPixels
+#    define glGenTextures            gl_GenTextures
+#    define glBindTexture            gl_BindTexture
+#    define glTexImage2D             gl_TexImage2D
+#    define glTexParameteri          gl_TexParameteri
+#    define glDeleteTextures         gl_DeleteTextures
+#    define glDrawElements           gl_DrawElements
+#    define glCreateShader           gl_CreateShader
+#    define glShaderSource           gl_ShaderSource
+#    define glCompileShader          gl_CompileShader
+#    define glGetShaderiv            gl_GetShaderiv
+#    define glCreateProgram          gl_CreateProgram
+#    define glAttachShader           gl_AttachShader
+#    define glBindAttribLocation     gl_BindAttribLocation
+#    define glLinkProgram            gl_LinkProgram
+#    define glGetProgramiv           gl_GetProgramiv
+#    define glUseProgram             gl_UseProgram
+#    define glDeleteShader           gl_DeleteShader
+#    define glDeleteProgram          gl_DeleteProgram
+#    define glGetUniformLocation     gl_GetUniformLocation
+#    define glUniformMatrix4fv       gl_UniformMatrix4fv
+#    define glGenBuffers             gl_GenBuffers
+#    define glBindBuffer             gl_BindBuffer
+#    define glBufferData             gl_BufferData
+#    define glDeleteBuffers          gl_DeleteBuffers
+#    define glVertexAttribPointer    gl_VertexAttribPointer
+#    define glEnableVertexAttribArray gl_EnableVertexAttribArray
+#    define glGenVertexArrays        gl_GenVertexArrays
+#    define glBindVertexArray        gl_BindVertexArray
+#    define glDeleteVertexArrays     gl_DeleteVertexArrays
+#    define glGenFramebuffers        gl_GenFramebuffers
+#    define glBindFramebuffer        gl_BindFramebuffer
+#    define glFramebufferTexture2D   gl_FramebufferTexture2D
+#    define glCheckFramebufferStatus gl_CheckFramebufferStatus
+#    define glDeleteFramebuffers     gl_DeleteFramebuffers
+#    define glGenRenderbuffers       gl_GenRenderbuffers
+#    define glBindRenderbuffer       gl_BindRenderbuffer
+#    define glRenderbufferStorage    gl_RenderbufferStorage
+#    define glFramebufferRenderbuffer gl_FramebufferRenderbuffer
+#    define glDeleteRenderbuffers    gl_DeleteRenderbuffers
+
+/* void* → function-pointer cast: technically implementation-defined per C11 but
+   required by POSIX (dlsym) and universally supported by every GL loader. */
+#    define LOAD(fn) (*(void**)&gl_##fn = (GLHeadless_GetProcAddress)("gl" #fn))
 static void load_gl_procs(void) {
     LOAD(Viewport); LOAD(ClearColor); LOAD(Clear);
     LOAD(Enable); LOAD(DepthFunc); LOAD(ReadPixels);
@@ -125,7 +201,8 @@ static void load_gl_procs(void) {
     LOAD(GenRenderbuffers); LOAD(BindRenderbuffer);
     LOAD(RenderbufferStorage); LOAD(FramebufferRenderbuffer); LOAD(DeleteRenderbuffers);
 }
-#undef LOAD
+#    undef LOAD
+#  endif  /* __APPLE__ */
 #endif /* __EMSCRIPTEN__ */
 
 #include "generated/c/weaveffi.h"
@@ -193,7 +270,7 @@ static const char kFragSrc[] =
 // // -------------------------------------------------------
 
 /* 8 vertices: position (xyz) and color (rgb), interleaved. Stride = 24 bytes. */
-static const float kCubeVerts[] = {
+static const float cCubeVerts[] = {
 /*  x      y      z      r     g     b   */
    -0.5f, -0.5f, -0.5f,  1.0f, 0.0f, 0.0f, /* 0 red     */
     0.5f, -0.5f, -0.5f,  1.0f, 1.0f, 0.0f, /* 1 yellow  */
@@ -207,7 +284,7 @@ static const float kCubeVerts[] = {
 
 /* 36 indices: two triangles per face × 6 faces. No backface culling needed;
    the depth buffer resolves front/back ordering correctly. */
-static const unsigned short kCubeIdx[] = {
+static const unsigned short cCubeIdx[] = {
     4, 5, 6,   4, 6, 7, /* +z face */
     0, 2, 1,   0, 3, 2, /* -z face */
     0, 3, 7,   0, 7, 4, /* -x face */
@@ -330,11 +407,11 @@ WEAVEFFI_PUBLIC int32_t weaveffi_cube_initialize(
 
     glGenBuffers(1, &sState.vbo);
     glBindBuffer(GL_ARRAY_BUFFER, sState.vbo);
-    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof(kCubeVerts), kCubeVerts, GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof(cCubeVerts), cCubeVerts, GL_STATIC_DRAW);
 
     glGenBuffers(1, &sState.ebo);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, sState.ebo);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)sizeof(kCubeIdx), kCubeIdx, GL_STATIC_DRAW);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)sizeof(cCubeIdx), cCubeIdx, GL_STATIC_DRAW);
 
     /* a_pos  @ location 0, stride = 24 bytes, offset 0.
        a_color @ location 1, stride = 24 bytes, offset 12. */

@@ -4,28 +4,30 @@ project(rainbow-opengl-c C)
 include(FetchContent)
 
 if(EMSCRIPTEN)
-    # Output filename must be "weaveffi" for the weaveffi JS loader conventions.
     add_executable(weaveffi rainbow.c)
     target_include_directories(weaveffi PRIVATE ${CMAKE_SOURCE_DIR})
     target_link_libraries(weaveffi PRIVATE GL)
     set_target_properties(weaveffi PROPERTIES SUFFIX ".js")
     target_link_options(weaveffi PRIVATE
         --no-entry
-        -sSINGLE_FILE=1
         # API symbols are kept by __attribute__((used)) via WEAVEFFI_PUBLIC — no
-        # need to list them here. Only malloc/free are needed for the JS side.
-        "-sEXPORTED_FUNCTIONS=[\"_malloc\",\"_free\"]"
-        "-sEXPORTED_RUNTIME_METHODS=[\"HEAPU8\",\"getValue\"]"
-        -sFILESYSTEM=0
-        -sGL_TRACK_ERRORS=0
+        # need to list them here. Only malloc, free, and HEAPU8 are needed for the JS side.
+        -sEXPORTED_FUNCTIONS=_malloc,_free
+        -sEXPORTED_RUNTIME_METHODS=HEAPU8
+        -sINCOMING_MODULE_JS_API=locateFile
+        -sSTRICT=1
+        -sMODULARIZE=1
+        # Creates the file as an ES6 module.
+        -sEXPORT_ES6=1
+        -sSINGLE_FILE=1
         -sENVIRONMENT=web
     )
 else()
     # Native: OpenGL 3.3 context via glheadless.h (single-header, no dependencies).
     FetchContent_Declare(
         glheadless_h
-        URL      https://raw.githubusercontent.com/ariankordi/GLHeadless/refs/tags/v1.0.0/glheadless.h
-        DOWNLOAD_NAME    glheadless.h
+        URL https://raw.githubusercontent.com/ariankordi/GLHeadless/refs/tags/v1.0.0/glheadless.h
+        DOWNLOAD_NAME glheadless.h
         DOWNLOAD_NO_EXTRACT ON
     )
     FetchContent_MakeAvailable(glheadless_h)

@@ -20,26 +20,16 @@
   <img id="bmp-out" width="256" height="256" alt="BMP output">
   <div id="status">Loading weaveffi.js…</div>
 
-  <!--
-    Seed the Emscripten Module object before the script loads.
-    onRuntimeInitialized is filled in by the module script below.
-  -->
-  <script>
-    window.Module = {};
-  </script>
-
-  <!--
-    Use the WeaveFFI-generated WASM loader (generated/wasm/weaveffi_wasm.js).
-    Declared before weaveffi.js (which is deferred) so it runs first and sets
-    Module.onRuntimeInitialized before Emscripten calls it.
-  -->
   <script type="module">
+    // @ts-check
+    // Import the Emscripten module if CMake build directory is "build-web".
+    import Module from './build-web/weaveffi.js';
     import { loadWeaveffiWasm } from './generated/wasm/weaveffi_wasm.js';
 
-    window.Module.onRuntimeInitialized = function () {
+    function main(/** @type {Awaited<ReturnType<Module>>} */ module) {
       const status = document.getElementById('status');
       try {
-        const api = loadWeaveffiWasm(window.Module);
+        const api = loadWeaveffiWasm(module);
 
         const rc = api.cube.initialize(256, 256);
         if (rc !== 0) {
@@ -61,9 +51,8 @@
         status.className = 'error';
       }
     };
-  </script>
 
-  <!-- Import the Emscripten module if CMake build directory is "build-web". -->
-  <script src="./build-web/weaveffi.js" defer></script>
+    Module().then(main);
+  </script>
 </body>
 </html>

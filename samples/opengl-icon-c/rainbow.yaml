@@ -3,6 +3,9 @@ package:
   name: rainbow
   version: "1.0.0"
   description: Rainbow cube OpenGL sample demonstrating a C producer with WeaveFFI.
+generators:
+  wasm:
+    emscripten: true
 modules:
   - name: cube
     functions:

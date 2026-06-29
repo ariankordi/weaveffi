@@ -2,11 +2,12 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>WeaveFFI Rainbow Cube</title>
+  <title>WeaveFFI + Emscripten Rainbow Cube</title>
   <style>
     body { font-family: sans-serif; padding: 16px; }
     canvas, img { display: inline-block; vertical-align: top; border: 1px solid black; }
     #status { margin-top: 8px; font-size: 12px; color: green; }
+    #status.error { color: red; }
   </style>
 </head>
 <body>
@@ -19,49 +20,50 @@
   <img id="bmp-out" width="256" height="256" alt="BMP output">
   <div id="status">Loading weaveffi.js…</div>
 
+  <!--
+    Seed the Emscripten Module object before the script loads.
+    onRuntimeInitialized is filled in by the module script below.
+  -->
   <script>
-    /* Define Module before the script tag so Emscripten picks up onRuntimeInitialized. */
-    var Module = {
-      onRuntimeInitialized: function () {
-        document.getElementById("status").textContent = "GL initialized, rendering…";
+    window.Module = {};
+  </script>
 
-        /* Initialize the offscreen GL context and FBO at 256×256. */
-        var rc = Module._weaveffi_cube_initialize(256, 256, 0);
+  <!--
+    Use the WeaveFFI-generated WASM loader (generated/wasm/weaveffi_wasm.js).
+    Declared before weaveffi.js (which is deferred) so it runs first and sets
+    Module.onRuntimeInitialized before Emscripten calls it.
+  -->
+  <script type="module">
+    import { loadWeaveffiWasm } from './generated/wasm/weaveffi_wasm.js';
+
+    window.Module.onRuntimeInitialized = function () {
+      const status = document.getElementById('status');
+      try {
+        const api = loadWeaveffiWasm(window.Module);
+
+        const rc = api.cube.initialize(256, 256);
         if (rc !== 0) {
-          document.getElementById("status").textContent = "initialize() failed: " + rc;
+          status.textContent = 'initialize() failed: ' + rc;
+          status.className = 'error';
           return;
         }
 
-        /* Allocate a pointer-sized slot on the Emscripten heap for out_len. */
-        var lenPtr = Module._malloc(8);
+        // render_bmp() returns a Uint8Array copy of the BMP (pre-allocated on C side).
+        const bmpData = api.cube.render_bmp();
+        const blob = new Blob([bmpData], { type: 'image/bmp' });
+        document.getElementById('bmp-out').src = URL.createObjectURL(blob);
 
-        /* Render one frame and get back a pointer to the BMP buffer. */
-        var bmpPtr = Module._weaveffi_cube_render_bmp(lenPtr, 0);
-        var len    = Module.getValue(lenPtr, "i32");
-        Module._free(lenPtr);
+        api.cube.finalize();
 
-        if (!bmpPtr || len <= 0) {
-          document.getElementById("status").textContent = "render_bmp() returned null";
-          return;
-        }
-
-        /* Copy the BMP bytes from WASM memory and display in an <img>. */
-        var bytes = new Uint8Array(Module.HEAPU8.buffer, bmpPtr, len);
-        var blob  = new Blob([bytes], { type: "image/bmp" });
-        document.getElementById("bmp-out").src = URL.createObjectURL(blob);
-
-        document.getElementById("status").textContent =
-          "Done. BMP size: " + len + " bytes.";
-
-        Module._weaveffi_cube_finalize(0);
+        status.textContent = 'Done. BMP size: ' + bmpData.byteLength + ' bytes.';
+      } catch (e) {
+        status.textContent = String(e);
+        status.className = 'error';
       }
     };
   </script>
-  <!--
-    Copy weaveffi.js (Emscripten single-file output) next to this HTML file,
-    then open directly from disk: file:///path/to/test.html
-    No web server required.
-  -->
-  <script src="./build-web/weaveffi.js"></script>
+
+  <!-- Import the Emscripten module if CMake build directory is "build-web". -->
+  <script src="./build-web/weaveffi.js" defer></script>
 </body>
 </html>

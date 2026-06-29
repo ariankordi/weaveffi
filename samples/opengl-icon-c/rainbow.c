@@ -210,6 +210,7 @@
     #endif // __APPLE__
 #endif // __EMSCRIPTEN__
 
+#define WEAVEFFI_PUBLIC_EXPORT
 #include "generated/c/weaveffi.h"
 #include <stdlib.h>
 #include <string.h>
@@ -280,7 +281,7 @@ static const char cFragSrc[] =
 
 /// 8 vertices: position (xyz) and color (rgb), interleaved. Stride = 24 bytes.
 static const float cCubeVerts[] = {
-/*  x      y      z      r     g     b   */
+//  x      y      z      r     g     b
    -0.5f, -0.5f, -0.5f,  1.0f, 0.0f, 0.0f, // 0 red
     0.5f, -0.5f, -0.5f,  1.0f, 1.0f, 0.0f, // 1 yellow
     0.5f,  0.5f, -0.5f,  0.0f, 1.0f, 0.0f, // 2 green
@@ -292,14 +293,15 @@ static const float cCubeVerts[] = {
 };
 
 /// 36 indices: two triangles per face × 6 faces.
-/// Depth buffer handles front/back visibility; no backface culling needed.
+/// Winding is reversed (2nd and 3rd verts swapped) to compensate for the Y flip
+/// in cMvp, which would otherwise invert the perceived winding order.
 static const uint16_t cCubeIdx[] = {
-    4, 5, 6,   4, 6, 7, // +z face
-    0, 2, 1,   0, 3, 2, // -z face
-    0, 3, 7,   0, 7, 4, // -x face
-    1, 5, 6,   1, 6, 2, // +x face
-    3, 7, 6,   3, 6, 2, // +y face
-    0, 4, 5,   0, 5, 1, // -y face
+    4, 6, 5,   4, 7, 6, // +z face
+    0, 1, 2,   0, 2, 3, // -z face
+    0, 7, 3,   0, 4, 7, // -x face
+    1, 6, 5,   1, 2, 6, // +x face
+    3, 6, 7,   3, 2, 6, // +y face
+    0, 5, 4,   0, 1, 5, // -y face
 };
 
 /// 24 indices: the 12 edges of the cube, each as a GL_LINES pair.
@@ -312,12 +314,17 @@ static const uint16_t cEdgeIdx[] = {
 /*
  * Pre-computed MVP: camera at (2, 1.5, 2) looking at origin, 45° FOV, 1:1 aspect,
  * near=0.1, far=10. Column-major float[16]. Derived offline: MVP = P * lookAt(V).
+ *
+ * Y row (index [1] in each column) is negated so the scene renders inverted in the
+ * framebuffer. glReadPixels reads bottom-to-top, so the top of the image ends up
+ * at the start of the pixel buffer — matching the top-down row order of a BMP with
+ * negative biHeight. No CPU flip, no header tricks.
  */
 static const float cMvp[16] = {
-     1.7069f, -0.7998f, -0.6374f, -0.6247f, // col 0
-     0.0f,    2.1320f,  -0.4780f, -0.4685f, // col 1
-    -1.7069f, -0.7998f, -0.6374f, -0.6247f, // col 2
-     0.0f,    0.0f,     3.0646f,   3.2016f, // col 3
+     1.7069f,  0.7998f, -0.6374f, -0.6247f, // col 0  (Y row negated)
+     0.0f,    -2.1320f, -0.4780f, -0.4685f, // col 1  (Y row negated)
+    -1.7069f,  0.7998f, -0.6374f, -0.6247f, // col 2  (Y row negated)
+     0.0f,     0.0f,    3.0646f,   3.2016f, // col 3  (Y row was 0; sign irrelevant)
 };
 
 // // -------------------------------------------------------
@@ -348,7 +355,9 @@ static void write_bmp_header(uint8_t* dst, int32_t w, int32_t h) {
     write_u32(dst + 10, BMP_HEADER_SIZE); // bfOffBits
     write_u32(dst + 14, 56);             // biSize = BITMAPV3INFOHEADER
     write_u32(dst + 18, (uint32_t)w);    // biWidth
-    write_u32(dst + 22, (uint32_t)h);    // biHeight, positive = bottom-up (matches GL)
+    // Negative biHeight = top-down row order. GL renders with Y flipped (see cMvp),
+    // so glReadPixels fills memory top-to-bottom, matching top-down BMP storage.
+    write_u32(dst + 22, (uint32_t)(int32_t)-h); // biHeight, negative = top-down
     write_u16(dst + 26, 1);              // biPlanes
     write_u16(dst + 28, 32);             // biBitCount
     write_u32(dst + 30, 3);              // biCompression = BI_BITFIELDS
@@ -440,11 +449,22 @@ WEAVEFFI_PUBLIC int32_t weaveffi_cube_initialize(
 
     glBindVertexArray(0);
 
-    // Separate EBO for the 12 wireframe edges; shares the same VBO.
+    // Wire VAO: same VBO and vertex attribs, but edge_ebo as the element buffer.
+    // Using a separate VAO avoids mutating s.vao's stored EBO during the wire pass.
     glGenBuffers(1, &s.edge_ebo);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s.edge_ebo);
     glBufferData(GL_ELEMENT_ARRAY_BUFFER, (GLsizeiptr)sizeof(cEdgeIdx), cEdgeIdx, GL_STATIC_DRAW);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+
+    glGenVertexArrays(1, &s.wire_vao);
+    glBindVertexArray(s.wire_vao);
+    glBindBuffer(GL_ARRAY_BUFFER, s.vbo);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, s.edge_ebo);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 24, (const void*)0);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 24, (const void*)12);
+    glEnableVertexAttribArray(1);
+    glBindVertexArray(0);
 
     // Offscreen FBO: RGBA color texture + 16-bit depth renderbuffer.
     glGenTextures(1, &s.color_tex);
@@ -486,6 +506,7 @@ WEAVEFFI_PUBLIC void weaveffi_cube_finalize(weaveffi_error* out_err) {
     glDeleteBuffers(1,       &s.vbo);
     glDeleteBuffers(1,       &s.ebo);
     glDeleteBuffers(1,       &s.edge_ebo);
+    glDeleteVertexArrays(1,  &s.wire_vao);
     glDeleteVertexArrays(1,  &s.vao);
     glDeleteProgram(s.prog);
     #ifdef __EMSCRIPTEN__

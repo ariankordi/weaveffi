@@ -6,7 +6,6 @@ include(FetchContent)
 if(EMSCRIPTEN)
     # Output filename must be "weaveffi" for the weaveffi JS loader conventions.
     add_executable(weaveffi rainbow.c)
-    target_compile_definitions(weaveffi PRIVATE WEAVEFFI_PUBLIC_EXPORT)
     target_include_directories(weaveffi PRIVATE ${CMAKE_SOURCE_DIR})
     target_link_libraries(weaveffi PRIVATE GL)
     set_target_properties(weaveffi PROPERTIES SUFFIX ".js")
@@ -32,7 +31,6 @@ else()
     FetchContent_MakeAvailable(glheadless_h)
 
     add_library(weaveffi SHARED rainbow.c)
-    target_compile_definitions(weaveffi PRIVATE WEAVEFFI_PUBLIC_EXPORT)
     target_include_directories(weaveffi PRIVATE
         ${CMAKE_SOURCE_DIR}
         ${glheadless_h_SOURCE_DIR}

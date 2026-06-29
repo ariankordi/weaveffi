@@ -1,27 +1,41 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
   <title>WeaveFFI + Emscripten Rainbow Cube</title>
-  <style>
-    body { font-family: sans-serif; padding: 16px; }
-    canvas, img { display: inline-block; vertical-align: top; border: 1px solid black; }
-    #status { margin-top: 8px; font-size: 12px; color: green; }
-    #status.error { color: red; }
-  </style>
+  <meta name="color-scheme" content="light dark">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>canvas, img { border: 1px solid black; }</style>
 </head>
-<body>
+<body style="max-width: 450px;">
   <h3>WeaveFFI opengl-icon-c sample</h3>
-  <p>
-    Left: WebGL canvas &nbsp;|&nbsp; Right: BMP decoded via <code>render_bmp()</code>
-  </p>
-  <!-- The Emscripten WebGL context attaches to this canvas by name (#canvas). -->
-  <canvas id="canvas" width="256" height="256"></canvas>
+  <p>You should see a BMP decoded via <code>render_bmp()</code>.</p>
+
   <img id="bmp-out" width="256" height="256" alt="BMP output">
-  <div id="status">Loading weaveffi.js…</div>
+  <pre id="status" style="white-space: pre-wrap;">Loading weaveffi.js...</pre>
+
+  <!--
+    ES modules require an HTTP server — open this file via live-server or any
+    other local server; loading directly from file:// will block module imports.
+
+    Build the Emscripten output first (into build-web/) before opening:
+        emcmake cmake -B build-web samples/opengl-icon-c
+        cmake --build build-web
+  -->
+  <script>
+    // After one second with no response, the module is probably missing or
+    // the page was opened directly from disk (file://) instead of via a server.
+    setTimeout(function () {
+      const s = document.getElementById('status');
+      if (s && s.textContent.startsWith('Loading')) {
+        s.textContent = 'Loading timed out. Either build-web/weaveffi.js is missing'
+          + ' (run: emcmake cmake -B build-web && cmake --build build-web)'
+          + ', or you need to open this page via a local HTTP server such as live-server.';
+        s.style.color = 'orange';
+      }
+    }, 2000);
+  </script>
 
   <script type="module">
-    // @ts-check
     // Import the Emscripten module if CMake build directory is "build-web".
     import Module from './build-web/weaveffi.js';
     import { loadWeaveffiWasm } from './generated/wasm/weaveffi_wasm.js';
@@ -31,10 +45,10 @@
       try {
         const api = loadWeaveffiWasm(module);
 
-        const rc = api.cube.initialize(256, 256);
-        if (rc !== 0) {
-          status.textContent = 'initialize() failed: ' + rc;
-          status.className = 'error';
+        const result = api.cube.initialize(256, 256);
+        if (result !== 0) {
+          status.textContent = 'initialize() failed: ' + result;
+          status.style.color = 'red';
           return;
         }
 
@@ -46,12 +60,21 @@
         api.cube.finalize();
 
         status.textContent = 'Done. BMP size: ' + bmpData.byteLength + ' bytes.';
+        status.style.color = 'green';
       } catch (e) {
         status.textContent = String(e);
-        status.className = 'error';
+        status.style.color = 'red';
       }
     };
 
+    // The WebGL context attaches to this canvas by name (#canvas).
+    // However, it doesn't need to be visible, and can be
+    // created in this JS code or in the HTML document itself.
+    const c = document.createElement('canvas');
+    c.id = 'canvas', c.hidden = true;
+    document.body.appendChild(c);
+
+    // Run the main entrypoint when the module is ready.
     Module().then(main);
   </script>
 </body>

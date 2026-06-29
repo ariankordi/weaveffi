@@ -10,11 +10,11 @@ if(EMSCRIPTEN)
     set_target_properties(weaveffi PROPERTIES SUFFIX ".js")
     target_link_options(weaveffi PRIVATE
         --no-entry
-        # API symbols are kept by __attribute__((used)) via WEAVEFFI_PUBLIC — no
-        # need to list them here. Only malloc, free, and HEAPU8 are needed for the JS side.
+        # Only malloc, free, and HEAPU8 need to be marked as exported.
         -sEXPORTED_FUNCTIONS=_malloc,_free
         -sEXPORTED_RUNTIME_METHODS=HEAPU8
-        -sINCOMING_MODULE_JS_API=locateFile
+        # Convenient for if the WASM file is external.
+        #-sINCOMING_MODULE_JS_API=locateFile
         -sSTRICT=1
         -sMODULARIZE=1
         # Creates the file as an ES6 module.

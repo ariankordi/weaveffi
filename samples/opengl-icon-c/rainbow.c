@@ -210,7 +210,7 @@
     #endif // __APPLE__
 #endif // __EMSCRIPTEN__
 
-#define WEAVEFFI_PUBLIC_EXPORT
+#define WEAVEFFI_BUILD
 #include "generated/c/weaveffi.h"
 #include <stdlib.h>
 #include <string.h>
@@ -400,7 +400,7 @@ static GLuint link_program(const char* vert, const char* frag) {
 // // Exported API
 // // -------------------------------------------------------
 
-WEAVEFFI_PUBLIC int32_t weaveffi_cube_initialize(
+int32_t weaveffi_cube_initialize(
         int32_t width, int32_t height, weaveffi_error* out_err) {
     (void)out_err;
     s.width    = width;
@@ -496,7 +496,7 @@ WEAVEFFI_PUBLIC int32_t weaveffi_cube_initialize(
     return 0;
 }
 
-WEAVEFFI_PUBLIC void weaveffi_cube_finalize(weaveffi_error* out_err) {
+void weaveffi_cube_finalize(weaveffi_error* out_err) {
     (void)out_err;
     free(s.bmp_buf);
     s.bmp_buf = NULL;
@@ -517,7 +517,7 @@ WEAVEFFI_PUBLIC void weaveffi_cube_finalize(weaveffi_error* out_err) {
     #endif
 }
 
-WEAVEFFI_PUBLIC const uint8_t* weaveffi_cube_render_bmp(
+const uint8_t* weaveffi_cube_render_bmp(
         size_t* out_len, weaveffi_error* out_err) {
     (void)out_err;
 
@@ -562,13 +562,13 @@ WEAVEFFI_PUBLIC const uint8_t* weaveffi_cube_render_bmp(
 // // -------------------------------------------------------
 
 // weaveffi_free_bytes is a no-op: bmp_buf is pre-allocated and lives until finalize.
-WEAVEFFI_PUBLIC void weaveffi_free_bytes(uint8_t* ptr, size_t len) { (void)ptr; (void)len; }
-WEAVEFFI_PUBLIC void weaveffi_error_clear(weaveffi_error* err) { (void)err; }
-WEAVEFFI_PUBLIC void weaveffi_free_string(const char* ptr) { (void)ptr; }
+void weaveffi_free_bytes(uint8_t* ptr, size_t len) { (void)ptr; (void)len; }
+void weaveffi_error_clear(weaveffi_error* err) { (void)err; }
+void weaveffi_free_string(const char* ptr) { (void)ptr; }
 
-WEAVEFFI_PUBLIC weaveffi_cancel_token* weaveffi_cancel_token_create(void) { return NULL; }
-WEAVEFFI_PUBLIC void weaveffi_cancel_token_cancel(weaveffi_cancel_token* t) { (void)t; }
-WEAVEFFI_PUBLIC bool weaveffi_cancel_token_is_cancelled(const weaveffi_cancel_token* t) {
+weaveffi_cancel_token* weaveffi_cancel_token_create(void) { return NULL; }
+void weaveffi_cancel_token_cancel(weaveffi_cancel_token* t) { (void)t; }
+bool weaveffi_cancel_token_is_cancelled(const weaveffi_cancel_token* t) {
     (void)t; return false;
 }
-WEAVEFFI_PUBLIC void weaveffi_cancel_token_destroy(weaveffi_cancel_token* t) { (void)t; }
+void weaveffi_cancel_token_destroy(weaveffi_cancel_token* t) { (void)t; }

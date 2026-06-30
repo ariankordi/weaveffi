@@ -77,6 +77,8 @@ pub fn render_visibility_macros(out: &mut String, prefix: &str) {
 #    else
 #      define @U@_API __declspec(dllimport)
 #    endif
+#  elif defined(__EMSCRIPTEN__)
+#    define @U@_API __attribute__((used, visibility("default")))
 #  elif defined(__GNUC__) && (__GNUC__ >= 4)
 #    define @U@_API __attribute__((visibility("default")))
 #  else

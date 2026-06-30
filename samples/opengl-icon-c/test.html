@@ -27,15 +27,18 @@
     setTimeout(function () {
       const s = document.getElementById('status');
       if (s && s.textContent.startsWith('Loading')) {
-        s.textContent = 'Loading timed out. Either build-web/weaveffi.js is missing'
-          + ' (run: emcmake cmake -B build-web && cmake --build build-web)'
-          + ', or you need to open this page via a local HTTP server such as live-server.';
+        s.textContent = 'Loading timed out. Check the console.\n\n'
+          + 'build-web/weaveffi.js may be missing'
+          + ' (run: `emcmake cmake -B build-web && cmake --build build-web`)\n\n'
+          + 'Or, try opening this page via a local HTTP server such as live-server.';
         s.style.color = 'orange';
       }
-    }, 2000);
+    }, 1500);
   </script>
 
   <script type="module">
+    // Tip: Bundle this to be able to run from file://: esbuild test.js --bundle --format=iife --platform=browser --tree-shaking --minify --external:module --external:node:module --outfile=test.min.js
+
     // Import the Emscripten module if CMake build directory is "build-web".
     import Module from './build-web/weaveffi.js';
     import { loadWeaveffiWasm } from './generated/wasm/weaveffi_wasm.js';
@@ -75,7 +78,9 @@
     document.body.appendChild(c);
 
     // Run the main entrypoint when the module is ready.
-    Module().then(main);
+    Module({ 'locateFile': (p) => 'build-web/' + p })
+      // locateFile is needed if the WASM is external and using a bundler.
+      .then(main);
   </script>
 </body>
 </html>

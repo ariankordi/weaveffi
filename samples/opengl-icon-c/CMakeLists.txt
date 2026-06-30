@@ -13,8 +13,8 @@ if(EMSCRIPTEN)
         # Only malloc, free, and HEAPU8 need to be marked as exported.
         -sEXPORTED_FUNCTIONS=_malloc,_free
         -sEXPORTED_RUNTIME_METHODS=HEAPU8
-        # Convenient for if the WASM file is external.
-        #-sINCOMING_MODULE_JS_API=locateFile
+        # Needed if the WASM file is external and using a bundler.
+        -sINCOMING_MODULE_JS_API=locateFile
         -sSTRICT=1
         -sMODULARIZE=1
         # Creates the file as an ES6 module.

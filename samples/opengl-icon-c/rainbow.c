@@ -29,7 +29,6 @@
         typedef unsigned int   GLuint;
         typedef int            GLsizei;
         typedef float          GLfloat;
-        typedef char           GLchar;
         #endif
         // GLsizeiptr is a GL 1.5 type absent from old Windows gl.h; always define it.
         #ifndef GL_SIZEIPTR_DEFINED
@@ -104,18 +103,18 @@
         static void   (*gl_DeleteTextures)(GLsizei, const GLuint*);
         static void   (*gl_DrawElements)(GLenum, GLsizei, GLenum, const void*);
         static GLuint (*gl_CreateShader)(GLenum);
-        static void   (*gl_ShaderSource)(GLuint, GLsizei, const GLchar* const*, const GLint*);
+        static void   (*gl_ShaderSource)(GLuint, GLsizei, const char* const*, const GLint*);
         static void   (*gl_CompileShader)(GLuint);
         static void   (*gl_GetShaderiv)(GLuint, GLenum, GLint*);
         static GLuint (*gl_CreateProgram)(void);
         static void   (*gl_AttachShader)(GLuint, GLuint);
-        static void   (*gl_BindAttribLocation)(GLuint, GLuint, const GLchar*);
+        static void   (*gl_BindAttribLocation)(GLuint, GLuint, const char*);
         static void   (*gl_LinkProgram)(GLuint);
         static void   (*gl_GetProgramiv)(GLuint, GLenum, GLint*);
         static void   (*gl_UseProgram)(GLuint);
         static void   (*gl_DeleteShader)(GLuint);
         static void   (*gl_DeleteProgram)(GLuint);
-        static GLint  (*gl_GetUniformLocation)(GLuint, const GLchar*);
+        static GLint  (*gl_GetUniformLocation)(GLuint, const char*);
         static void   (*gl_UniformMatrix4fv)(GLint, GLsizei, GLboolean, const GLfloat*);
         static void   (*gl_Uniform1f)(GLint, GLfloat);
         static void   (*gl_GenBuffers)(GLsizei, GLuint*);
